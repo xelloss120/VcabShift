@@ -36,13 +36,13 @@ private:
     static constexpr float kMinHz = 50.0f;
 
     VcabShiftProcessor& proc;
-    vcab::Fft fft;
+    vcab::shift::Fft fft;
     std::vector<float> window, inRing, outRing, inPow, outPow, inDb, outDb, pullBuf;
     int inRingPos = 0, outRingPos = 0; // 輪の、次に書く位置（一番古い標本の位置でもある）
-    std::vector<vcab::Fft::Complex> work;
+    std::vector<vcab::shift::Fft::Complex> work;
 
-    vcab::WarpMap warp, warpU; // 有声、無声
-    vcab::Settings settings;
+    vcab::shift::WarpMap warp, warpU; // 有声、無声
+    vcab::shift::Settings settings;
     std::array<bool, 4> tracked {};
     std::array<float, 4> eqCentreV {}, eqCentreU {}; // EQ の F1〜F4 の位置（動かした後）
     float lastF0 = 0.0f;  // 最後に有声だったときの入力の高さ（無声の間も、EQ の基音の点はそこに置く）
@@ -73,17 +73,17 @@ private:
     int numPoints() const { return eqView() ? 9 : 8; }
     bool unvoicedPoint (int i) const { return i >= (eqView() ? 5 : 4); }
     // 左右にも動かせる点（帯域固定のフォルマントの有声の点）
-    bool movesSideways (int i) const { return ! eqView() && settings.warpMode == vcab::WarpMode::bands && i < 4; }
+    bool movesSideways (int i) const { return ! eqView() && settings.warpMode == vcab::shift::WarpMode::bands && i < 4; }
     float pointHz (int i) const;
     juce::Point<float> pointPos (int i) const;
     int hitPoint (juce::Point<float> p) const;
 
-    void setParam (vcab::P id, float v);
-    void begin (vcab::P id);
-    void end (vcab::P id);
-    static vcab::P freqId (int i) { return static_cast<vcab::P> (static_cast<int> (vcab::P::f1Freq) + i); }
+    void setParam (vcab::shift::P id, float v);
+    void begin (vcab::shift::P id);
+    void end (vcab::shift::P id);
+    static vcab::shift::P freqId (int i) { return static_cast<vcab::shift::P> (static_cast<int> (vcab::shift::P::f1Freq) + i); }
     // 点の番号から、操作するパラメータと、その今の値
-    vcab::P pointParam (int i) const;
+    vcab::shift::P pointParam (int i) const;
     float pointValue (int i) const;
     // 右の目盛りの上で、値 0 の点が来る高さ（フォルマントの無声は 無声フォルマント − フォルマント、ほかは 0）
     float pointOffset (int i) const { return ! eqView() && i >= 4 ? settings.unvoicedFormant - settings.formant : 0.0f; }

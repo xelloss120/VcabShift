@@ -284,6 +284,7 @@ cmake --build build --config Release --target VcabShift_VST3 VcabShift_Standalon
 ### 構成
 
 - `Source/Core/`（JUCE に依存しない）
+  - 名前空間は `vcab::shift`（2026-12-03。VcabOne が単体 4 つの Core をまとめて使うので、`Engine`・`Params` などの名前がぶつからないように分けた。音は変わらない）。
   - `Params.*`: パラメータの表と、処理に渡す設定（Settings）。
   - `Engine.*`: 全体。入力チャンネルの選択 → 約 16kHz に落とす（ピッチ検出と追いかけ用） → 5ms ごとのフレーム（ピッチ検出、F1〜F4 の追いかけ） → 印付け → 有声と無声の 2 つの流れの PSOLA → 10ms で等パワーにつなぐ。
     - 時刻はすべて入力の標本の番号。出力の時刻 = 入力の時刻 − 遅延。時刻に小数を足すときは double にしてから足す（int64 に float を足すと和が単精度になり、長く動かすと粗くなる。10 章の 2026-11-16）。

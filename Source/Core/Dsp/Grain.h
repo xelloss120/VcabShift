@@ -8,7 +8,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace vcab
+namespace vcab::shift
 {
 
 class GrainMaker
@@ -78,4 +78,4 @@ private:
     void computeEnvelope (const float* w, int n, int lifter, int& m);
 };
 
-} // namespace vcab
+} // namespace vcab::shift

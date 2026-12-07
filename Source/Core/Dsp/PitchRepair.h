@@ -12,7 +12,7 @@
 #include <array>
 #include <vector>
 
-namespace vcab
+namespace vcab::shift
 {
 
 class PitchRepair
@@ -80,4 +80,4 @@ private:
     float subharmonicSpread (const float* w, int wp, float f0);
 };
 
-} // namespace vcab
+} // namespace vcab::shift

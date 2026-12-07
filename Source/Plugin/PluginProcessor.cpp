@@ -9,12 +9,12 @@ juce::String u8 (const char* s) { return juce::String (juce::CharPointer_UTF8 (s
 juce::AudioProcessorValueTreeState::ParameterLayout VcabShiftProcessor::createLayout()
 {
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
-    for (const auto& p : vcab::paramTable())
+    for (const auto& p : vcab::shift::paramTable())
     {
         const juce::ParameterID id { p.key, 1 };
         switch (p.type)
         {
-            case vcab::ParamType::real:
+            case vcab::shift::ParamType::real:
             {
                 juce::NormalisableRange<float> range (p.minValue, p.maxValue, p.step);
                 if (p.skewCentre > 0.0f)
@@ -22,7 +22,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout VcabShiftProcessor::createLa
                 const auto unit = u8 (p.unit);
                 const int decimals = p.step >= 1.0f ? 0 : 1;
                 // ピッチとフォルマントは、半音に倍率（%）を併記する（+12 半音 = 200%）。打ち込んだ文字は先頭の数を半音として読む
-                const bool ratio = p.id == vcab::P::pitch || p.id == vcab::P::formant || p.id == vcab::P::unvoicedFormant;
+                const bool ratio = p.id == vcab::shift::P::pitch || p.id == vcab::shift::P::formant || p.id == vcab::shift::P::unvoicedFormant;
                 layout.add (std::make_unique<juce::AudioParameterFloat> (
                     id, u8 (p.name), range, p.defaultValue,
                     juce::AudioParameterFloatAttributes().withLabel (unit).withStringFromValueFunction (
@@ -35,7 +35,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout VcabShiftProcessor::createLa
                         })));
                 break;
             }
-            case vcab::ParamType::choice:
+            case vcab::shift::ParamType::choice:
             {
                 juce::StringArray choices;
                 for (const auto* c : p.choices)
@@ -54,7 +54,7 @@ VcabShiftProcessor::VcabShiftProcessor()
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "VcabShift", createLayout())
 {
-    for (const auto& p : vcab::paramTable())
+    for (const auto& p : vcab::shift::paramTable())
         params[static_cast<size_t> (p.id)] = apvts.getParameter (p.key);
     startTimerHz (20);
 }
@@ -80,12 +80,12 @@ bool VcabShiftProcessor::isBusesLayoutSupported (const BusesLayout& layouts) con
     return ok (in) && ok (out);
 }
 
-vcab::Settings VcabShiftProcessor::currentSettings() const
+vcab::shift::Settings VcabShiftProcessor::currentSettings() const
 {
-    std::array<float, vcab::kNumParams> v {};
-    for (int i = 0; i < vcab::kNumParams; ++i)
-        v[static_cast<size_t> (i)] = value (static_cast<vcab::P> (i));
-    return vcab::Settings::fromValues (v);
+    std::array<float, vcab::shift::kNumParams> v {};
+    for (int i = 0; i < vcab::shift::kNumParams; ++i)
+        v[static_cast<size_t> (i)] = value (static_cast<vcab::shift::P> (i));
+    return vcab::shift::Settings::fromValues (v);
 }
 
 void VcabShiftProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
@@ -95,7 +95,7 @@ void VcabShiftProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     monoOut.assign (static_cast<size_t> (std::max (samplesPerBlock, 16)), 0.0f);
     delayedIn.assign (monoOut.size(), 0.0f);
     // 遅延は一番長くて 60ms（探索下限 40Hz）。余裕を見て 0.25 秒とブロックの分
-    const int ring = vcab::Fft::nextPow2 (static_cast<int> (sampleRate * 0.25) + static_cast<int> (monoOut.size()));
+    const int ring = vcab::shift::Fft::nextPow2 (static_cast<int> (sampleRate * 0.25) + static_cast<int> (monoOut.size()));
     for (auto& r : dryRing)
         r.assign (static_cast<size_t> (ring), 0.0f);
     dryMask = ring - 1;

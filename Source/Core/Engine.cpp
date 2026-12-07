@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace vcab
+namespace vcab::shift
 {
 
 namespace
@@ -865,4 +865,4 @@ void Engine::process (const float* const* in, int numIn, float* out, int n, floa
     }
 }
 
-} // namespace vcab
+} // namespace vcab::shift

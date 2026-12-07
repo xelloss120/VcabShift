@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace vcab
+namespace vcab::shift
 {
 
 namespace
@@ -206,4 +206,4 @@ float FollowEq::process (float x)
     return x;
 }
 
-} // namespace vcab
+} // namespace vcab::shift

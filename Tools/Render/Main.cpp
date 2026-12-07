@@ -2,6 +2,7 @@
 //   vcabsh_render 入力.wav 出力.wav [キー=値 ...] [--align] [--track 出力.csv]
 // キーは Params.cpp の key（例: pitch=12 formant=6 warp_mode=2）。
 // --align: 遅延の分を詰めて、入力と時刻をそろえる。
+// --float: 出力を 32 ビット浮動小数点で書く（初期値は 24 ビット。VcabOne の回帰テストで、単体を順に通した音とビットまで比べるため）。
 // キーの値は、表の範囲（プラグインのつまみの範囲）に収める（収めたときは知らせる）。
 // --track: 5ms ごとの声の高さと F1〜F4 を CSV に書く（時刻はその状態を読んだ時点の入力の新しい端。遅延の分は詰めない）。
 // --block: 1 回に処理する標本の数（初期値 256。リアルタイムの環境の違いを試すため）。
@@ -43,12 +44,12 @@ static int runChecked (int argc, char** argv)
 }
 
 // キー=値を読む。NaN と範囲の外は、プラグインと同じく表の範囲に収める（エンジンはこの範囲の値しか受け取らない前提）
-static bool parseKeyValue (const std::string& a, vcab::P& id, float& value)
+static bool parseKeyValue (const std::string& a, vcab::shift::P& id, float& value)
 {
     const auto eq = a.find ('=');
     if (eq == std::string::npos)
         return false;
-    for (const auto& p : vcab::paramTable())
+    for (const auto& p : vcab::shift::paramTable())
         if (a.substr (0, eq) == p.key)
         {
             const float v = std::stof (a.substr (eq + 1));
@@ -66,7 +67,7 @@ static bool parseKeyValue (const std::string& a, vcab::P& id, float& value)
 struct Change
 {
     double seconds = 0.0;
-    vcab::P id {};
+    vcab::shift::P id {};
     float value = 0.0f;
 };
 
@@ -78,18 +79,23 @@ static int run (int argc, char** argv)
         return 1;
     }
 
-    auto values = vcab::defaultValues();
+    auto values = vcab::shift::defaultValues();
     std::vector<Change> changes;
-    bool align = false;
+    bool align = false, floatOut = false;
     int block = 256;
     std::string trackPath, framesPath, marksPath, grainsPath, streamsPath, backfillPath, holdPath;
-    vcab::Engine::Tuning tuning;
+    vcab::shift::Engine::Tuning tuning;
     for (int i = 3; i < argc; ++i)
     {
         const std::string a = argv[i];
         if (a == "--align")
         {
             align = true;
+            continue;
+        }
+        if (a == "--float")
+        {
+            floatOut = true;
             continue;
         }
         if (a == "--block" && i + 1 < argc)
@@ -219,7 +225,7 @@ static int run (int argc, char** argv)
             changes.push_back (c);
             continue;
         }
-        vcab::P id {};
+        vcab::shift::P id {};
         float v = 0.0f;
         if (! parseKeyValue (a, id, v))
         {
@@ -252,7 +258,7 @@ static int run (int argc, char** argv)
     reader->read (&input, 0, len, 0, true, true);
 
     const int kBlock = block;
-    vcab::Engine engine;
+    vcab::shift::Engine engine;
     std::vector<std::array<float, 3>> frameLog;
     engine.setTuning (tuning);
     if (! framesPath.empty())
@@ -277,7 +283,7 @@ static int run (int argc, char** argv)
         backfillLog.reserve (65536);
     engine.setBackfillLog (backfillPath.empty() ? nullptr : &backfillLog);
     engine.prepare (fs, kBlock);
-    engine.setSettings (vcab::Settings::fromValues (values));
+    engine.setSettings (vcab::shift::Settings::fromValues (values));
     const int latency = engine.latencySamples();
 
     const int total = len + latency;
@@ -310,7 +316,7 @@ static int run (int argc, char** argv)
             changed = true;
         }
         if (changed)
-            engine.setSettings (vcab::Settings::fromValues (values));
+            engine.setSettings (vcab::shift::Settings::fromValues (values));
         n = std::min (kBlock, total - pos);
         if (nextChange < changes.size())
             n = static_cast<int> (std::min<int64_t> (n, changeAt (nextChange) - pos));
@@ -361,7 +367,9 @@ static int run (int argc, char** argv)
         bool written = false;
         {
             std::unique_ptr<juce::OutputStream> stream = tmpOut.getFile().createOutputStream();
-            const auto options = juce::AudioFormatWriterOptions {}.withSampleRate (fs).withNumChannels (1).withBitsPerSample (24);
+            const auto options = juce::AudioFormatWriterOptions {}.withSampleRate (fs).withNumChannels (1).withBitsPerSample (floatOut ? 32 : 24)
+                                     .withSampleFormat (floatOut ? juce::AudioFormatWriterOptions::SampleFormat::floatingPoint
+                                                                 : juce::AudioFormatWriterOptions::SampleFormat::automatic);
             std::unique_ptr<juce::AudioFormatWriter> writer (stream != nullptr ? wav.createWriterFor (stream, options) : nullptr);
             if (writer != nullptr)
             {

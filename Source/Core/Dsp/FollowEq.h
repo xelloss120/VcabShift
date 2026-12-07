@@ -8,7 +8,7 @@
 
 #include <array>
 
-namespace vcab
+namespace vcab::shift
 {
 
 // 山の幅（オクターブ）。基音は 2 倍音にかからないよう狭く、F1〜F4 は山全体を持ち上げ下げするよう広く
@@ -63,4 +63,4 @@ private:
     void updateCoefficients();
 };
 
-} // namespace vcab
+} // namespace vcab::shift

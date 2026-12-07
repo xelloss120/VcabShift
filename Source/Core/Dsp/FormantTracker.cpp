@@ -7,7 +7,7 @@
 #include <cmath>
 #include <limits>
 
-namespace vcab
+namespace vcab::shift
 {
 
 namespace
@@ -338,4 +338,4 @@ void FormantTracker::analyze (const float* x, bool usable, const std::array<floa
         out.f[static_cast<size_t> (k)] = static_cast<float> (value[static_cast<size_t> (k)]);
 }
 
-} // namespace vcab
+} // namespace vcab::shift

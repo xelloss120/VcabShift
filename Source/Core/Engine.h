@@ -17,7 +17,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace vcab
+namespace vcab::shift
 {
 
 // 画面に出す今の状態（音の処理のスレッドが書き、画面のスレッドが読む）
@@ -220,4 +220,4 @@ private:
     float x (int64_t t) const { return t < 0 ? 0.0f : xRing[static_cast<size_t> (t & xMask)]; }
 };
 
-} // namespace vcab
+} // namespace vcab::shift

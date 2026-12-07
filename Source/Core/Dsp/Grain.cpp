@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace vcab
+namespace vcab::shift
 {
 
 namespace
@@ -247,4 +247,4 @@ void GrainMaker::make (const float* seg, int centre, float halfIn, int halfOut, 
     }
 }
 
-} // namespace vcab
+} // namespace vcab::shift

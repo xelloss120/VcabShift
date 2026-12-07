@@ -73,11 +73,11 @@ public:
     void setStateInformation (const void* data, int sizeInBytes) override;
 
     juce::AudioProcessorValueTreeState& state() { return apvts; }
-    juce::RangedAudioParameter* param (vcab::P id) const { return params[static_cast<size_t> (id)]; }
-    float value (vcab::P id) const { return params[static_cast<size_t> (id)]->convertFrom0to1 (params[static_cast<size_t> (id)]->getValue()); }
-    vcab::Settings currentSettings() const;
+    juce::RangedAudioParameter* param (vcab::shift::P id) const { return params[static_cast<size_t> (id)]; }
+    float value (vcab::shift::P id) const { return params[static_cast<size_t> (id)]->convertFrom0to1 (params[static_cast<size_t> (id)]->getValue()); }
+    vcab::shift::Settings currentSettings() const;
 
-    const vcab::EngineStatus& status() const { return engine.status(); }
+    const vcab::shift::EngineStatus& status() const { return engine.status(); }
     double sampleRate() const { return engine.sampleRate(); }
     int latency() const { return getLatencySamples(); }
 
@@ -91,8 +91,8 @@ public:
 
 private:
     juce::AudioProcessorValueTreeState apvts;
-    std::array<juce::RangedAudioParameter*, vcab::kNumParams> params {};
-    vcab::Engine engine;
+    std::array<juce::RangedAudioParameter*, vcab::shift::kNumParams> params {};
+    vcab::shift::Engine engine;
     std::vector<float> monoOut, delayedIn;
 
     // バイパス用に、入力をチャンネルごとに溜める輪（バイパスしていない間も溜めて、切り替えた直後から遅らせた音を出せるようにする）

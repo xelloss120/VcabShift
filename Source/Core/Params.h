@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-namespace vcab
+namespace vcab::shift
 {
 
 enum class P : int
@@ -88,4 +88,4 @@ struct Settings
 
 std::array<float, kNumParams> defaultValues();
 
-} // namespace vcab
+} // namespace vcab::shift

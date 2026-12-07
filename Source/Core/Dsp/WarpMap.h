@@ -6,7 +6,7 @@
 
 #include <array>
 
-namespace vcab
+namespace vcab::shift
 {
 
 class WarpMap
@@ -56,4 +56,4 @@ private:
     float curve (float x) const;
 };
 
-} // namespace vcab
+} // namespace vcab::shift

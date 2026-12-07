@@ -8,7 +8,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace vcab
+namespace vcab::shift
 {
 
 struct PitchResult
@@ -76,4 +76,4 @@ private:
     void observe (const float* x, float cueUp, float cueDown, Candidate* c, int& count);
 };
 
-} // namespace vcab
+} // namespace vcab::shift

@@ -4,7 +4,7 @@
 #include <cmath>
 #include <limits>
 
-namespace vcab
+namespace vcab::shift
 {
 
 namespace
@@ -367,4 +367,4 @@ bool PitchDetector::analyze (const float* x, float cueUp, float cueDown, PitchRe
     return true;
 }
 
-} // namespace vcab
+} // namespace vcab::shift

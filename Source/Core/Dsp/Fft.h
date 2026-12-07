@@ -9,7 +9,7 @@
 #include <utility>
 #include <vector>
 
-namespace vcab
+namespace vcab::shift
 {
 
 class Fft
@@ -85,4 +85,4 @@ private:
     std::vector<Complex> twiddle;
 };
 
-} // namespace vcab
+} // namespace vcab::shift

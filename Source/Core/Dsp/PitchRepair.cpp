@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace vcab
+namespace vcab::shift
 {
 
 namespace
@@ -260,4 +260,4 @@ PitchResult PitchRepair::adjust (const PitchResult& p, const float* w, int wp, f
     return r;
 }
 
-} // namespace vcab
+} // namespace vcab::shift

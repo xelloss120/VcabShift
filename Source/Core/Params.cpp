@@ -4,7 +4,7 @@
 #include <cassert>
 #include <cmath>
 
-namespace vcab
+namespace vcab::shift
 {
 
 namespace
@@ -167,4 +167,4 @@ Settings Settings::fromValues (const std::array<float, kNumParams>& v)
     return s;
 }
 
-} // namespace vcab
+} // namespace vcab::shift

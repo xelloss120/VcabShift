@@ -144,14 +144,14 @@ void SpectrumView::updateWarp()
         tracked[static_cast<size_t> (k)] = st.tracked[static_cast<size_t> (k)].load();
         formants[static_cast<size_t> (k)] = st.formant[static_cast<size_t> (k)].load();
     }
-    if (settings.warpMode == vcab::WarpMode::formants)
+    if (settings.warpMode == vcab::shift::WarpMode::formants)
         anchors = formants;
     warp.build (settings.formant, settings.delta, anchors, settings.aboveF4);
     warpU.build (settings.unvoicedFormant, settings.unvoicedDelta, anchors, settings.unvoicedAboveF4);
     // EQ の位置（音の処理と同じ求め方）
-    const auto eqA = vcab::eqAnchors (settings, formants);
-    eqCentreV = vcab::eqFormantCentres (settings, eqA, 0);
-    eqCentreU = vcab::eqFormantCentres (settings, eqA, 1);
+    const auto eqA = vcab::shift::eqAnchors (settings, formants);
+    eqCentreV = vcab::shift::eqFormantCentres (settings, eqA, 0);
+    eqCentreU = vcab::shift::eqFormantCentres (settings, eqA, 1);
     const float f0 = st.f0.load();
     voicedNow = f0 > 0.0f;
     if (voicedNow)
@@ -165,16 +165,16 @@ float SpectrumView::pointHz (int i) const
     // EQ: 音の処理が実際に使う中心（標本化周波数の 0.45 倍までに収めたもの）
     const double fs = proc.sampleRate() > 0.0 ? proc.sampleRate() : 48000.0;
     if (i == 0)
-        return vcab::eqClampHz ((lastF0 > 0.0f ? lastF0 : 120.0f) * std::exp2 (settings.pitch / 12.0f), fs); // まだ声が来ていなければ、仮に 120Hz の声
-    return vcab::eqClampHz (i <= 4 ? eqCentreV[static_cast<size_t> (i - 1)] : eqCentreU[static_cast<size_t> (i - 5)], fs);
+        return vcab::shift::eqClampHz ((lastF0 > 0.0f ? lastF0 : 120.0f) * std::exp2 (settings.pitch / 12.0f), fs); // まだ声が来ていなければ、仮に 120Hz の声
+    return vcab::shift::eqClampHz (i <= 4 ? eqCentreV[static_cast<size_t> (i - 1)] : eqCentreU[static_cast<size_t> (i - 5)], fs);
 }
 
-vcab::P SpectrumView::pointParam (int i) const
+vcab::shift::P SpectrumView::pointParam (int i) const
 {
-    const auto offset = [] (vcab::P first, int k) { return static_cast<vcab::P> (static_cast<int> (first) + k); };
+    const auto offset = [] (vcab::shift::P first, int k) { return static_cast<vcab::shift::P> (static_cast<int> (first) + k); };
     if (eqView())
-        return i <= 4 ? offset (vcab::P::eqF0, i) : offset (vcab::P::eqUf1, i - 5);
-    return i < 4 ? offset (vcab::P::f1Delta, i) : offset (vcab::P::uf1Delta, i - 4);
+        return i <= 4 ? offset (vcab::shift::P::eqF0, i) : offset (vcab::shift::P::eqUf1, i - 5);
+    return i < 4 ? offset (vcab::shift::P::f1Delta, i) : offset (vcab::shift::P::uf1Delta, i - 4);
 }
 
 float SpectrumView::pointValue (int i) const
@@ -230,7 +230,7 @@ float SpectrumView::shiftForY (float y) const
 bool SpectrumView::pointsVisible() const
 {
     // EQ の点は、動かし方によらず出す（一律でも、追いかけた F1〜F4 に追従する）
-    return eqView() || settings.warpMode != vcab::WarpMode::uniform;
+    return eqView() || settings.warpMode != vcab::shift::WarpMode::uniform;
 }
 
 juce::Point<float> SpectrumView::pointPos (int i) const
@@ -424,7 +424,7 @@ void SpectrumView::paint (juce::Graphics& g)
     g.strokePath (spectrumPath (outDb), juce::PathStrokeType (1.3f));
 
     // 動く量の線（無声を先に描き、有声を手前に）
-    auto warpPath = [&] (const vcab::WarpMap& w, float knob)
+    auto warpPath = [&] (const vcab::shift::WarpMap& w, float knob)
     {
         juce::Path path;
         for (float x = a.getX(); x <= a.getRight(); x += 2.0f)
@@ -447,15 +447,15 @@ void SpectrumView::paint (juce::Graphics& g)
             float db = 0.0f;
             if (voiced)
             {
-                db += vcab::eqBandDb (f, pointHz (0), settings.eq[0], vcab::kEqBandwidthF0, vcab::kEqShelfVoiced[0], fs);
+                db += vcab::shift::eqBandDb (f, pointHz (0), settings.eq[0], vcab::shift::kEqBandwidthF0, vcab::shift::kEqShelfVoiced[0], fs);
                 for (int k = 0; k < 4; ++k)
-                    db += vcab::eqBandDb (f, eqCentreV[static_cast<size_t> (k)], settings.eq[static_cast<size_t> (k + 1)], vcab::kEqBandwidthFormant,
-                                         vcab::kEqShelfVoiced[static_cast<size_t> (k + 1)], fs);
+                    db += vcab::shift::eqBandDb (f, eqCentreV[static_cast<size_t> (k)], settings.eq[static_cast<size_t> (k + 1)], vcab::shift::kEqBandwidthFormant,
+                                         vcab::shift::kEqShelfVoiced[static_cast<size_t> (k + 1)], fs);
             }
             else
                 for (int k = 0; k < 4; ++k)
-                    db += vcab::eqBandDb (f, eqCentreU[static_cast<size_t> (k)], settings.unvoicedEq[static_cast<size_t> (k)], vcab::kEqBandwidthFormant,
-                                         vcab::kEqShelfUnvoiced[static_cast<size_t> (k)], fs);
+                    db += vcab::shift::eqBandDb (f, eqCentreU[static_cast<size_t> (k)], settings.unvoicedEq[static_cast<size_t> (k)], vcab::shift::kEqBandwidthFormant,
+                                         vcab::shift::kEqShelfUnvoiced[static_cast<size_t> (k)], fs);
             const float y = yForShift (juce::jlimit (-kShiftRange, kShiftRange, db));
             if (x == a.getX())
                 path.startNewSubPath (x, y);
@@ -481,7 +481,7 @@ void SpectrumView::paint (juce::Graphics& g)
         const int64_t count = st.voicingCount.load();
         const float frameWidth = strip.getWidth() / kFrames;
         const int frames = static_cast<int> (std::min<int64_t> (kFrames, count));
-        auto voicedAt = [&] (int i) { return st.voicing[static_cast<size_t> ((count - 1 - i) % vcab::EngineStatus::kVoicingHistory)].load(); };
+        auto voicedAt = [&] (int i) { return st.voicing[static_cast<size_t> ((count - 1 - i) % vcab::shift::EngineStatus::kVoicingHistory)].load(); };
         // 続いている有声を 1 つの四角で描く（フレームごとに描くと、継ぎ目がまだらになる）
         for (int i = 0; i < frames; ++i)
         {
@@ -571,8 +571,8 @@ void SpectrumView::paint (juce::Graphics& g)
         auto filled = [&] (int i)
         {
             if (eqView())
-                return i == 0 ? voicedNow : settings.warpMode == vcab::WarpMode::bands || tracked[static_cast<size_t> ((unvoicedPoint (i) ? i - 5 : i - 1))];
-            return settings.warpMode != vcab::WarpMode::formants || tracked[static_cast<size_t> (i % 4)];
+                return i == 0 ? voicedNow : settings.warpMode == vcab::shift::WarpMode::bands || tracked[static_cast<size_t> ((unvoicedPoint (i) ? i - 5 : i - 1))];
+            return settings.warpMode != vcab::shift::WarpMode::formants || tracked[static_cast<size_t> (i % 4)];
         };
         // 無声のひし形を先に、有声の丸を手前に
         for (int i = kPoints - 1; i >= 0; --i)
@@ -606,14 +606,14 @@ void SpectrumView::paint (juce::Graphics& g)
     }
 }
 
-void SpectrumView::setParam (vcab::P id, float v)
+void SpectrumView::setParam (vcab::shift::P id, float v)
 {
     auto* p = proc.param (id);
     p->setValueNotifyingHost (p->convertTo0to1 (v));
 }
 
-void SpectrumView::begin (vcab::P id) { proc.param (id)->beginChangeGesture(); }
-void SpectrumView::end (vcab::P id) { proc.param (id)->endChangeGesture(); }
+void SpectrumView::begin (vcab::shift::P id) { proc.param (id)->beginChangeGesture(); }
+void SpectrumView::end (vcab::shift::P id) { proc.param (id)->endChangeGesture(); }
 
 void SpectrumView::mouseMove (const juce::MouseEvent& e)
 {
@@ -661,12 +661,12 @@ void SpectrumView::mouseDrag (const juce::MouseEvent& e)
         if (movesSideways (i))
         {
             // 範囲と、隣の点との間隔（1.15 倍）の中に収める
-            const auto& r = vcab::kFormantRanges[static_cast<size_t> (i)];
+            const auto& r = vcab::shift::kFormantRanges[static_cast<size_t> (i)];
             float lo = r.lo, hi = r.hi;
             if (i > 0)
-                lo = std::max (lo, settings.anchor[static_cast<size_t> (i - 1)] * vcab::kMinAnchorRatio);
+                lo = std::max (lo, settings.anchor[static_cast<size_t> (i - 1)] * vcab::shift::kMinAnchorRatio);
             if (i < 3)
-                hi = std::min (hi, settings.anchor[static_cast<size_t> (i + 1)] / vcab::kMinAnchorRatio);
+                hi = std::min (hi, settings.anchor[static_cast<size_t> (i + 1)] / vcab::shift::kMinAnchorRatio);
             if (lo <= hi)
                 setParam (freqId (i), juce::jlimit (lo, hi, hzForX (e.position.x)));
         }
@@ -699,7 +699,7 @@ void SpectrumView::mouseDoubleClick (const juce::MouseEvent& e)
     if (movesSideways (i))
     {
         begin (freqId (i));
-        setParam (freqId (i), vcab::paramInfo (freqId (i)).defaultValue);
+        setParam (freqId (i), vcab::shift::paramInfo (freqId (i)).defaultValue);
         end (freqId (i));
     }
     updateWarp();

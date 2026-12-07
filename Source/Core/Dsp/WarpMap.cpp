@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace vcab
+namespace vcab::shift
 {
 
 namespace
@@ -119,4 +119,4 @@ float WarpMap::shiftAt (float f) const
     return 12.0f * std::log2 (forward (f) / std::max (f, 1.0f));
 }
 
-} // namespace vcab
+} // namespace vcab::shift

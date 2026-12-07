@@ -24,8 +24,8 @@ constexpr float kFitLowPct = 0.05f;        // 測った声の低い側（5% 点�
 constexpr float kFitMargin = 5.0f;         // この半音だけ下を探索下限にする
 
 // 画面に出すパラメータ（F1〜F4 の差と位置は、グラフの点で操作する）
-const vcab::P kRows[] = { vcab::P::pitch, vcab::P::formant, vcab::P::unvoicedFormant, vcab::P::warpMode, vcab::P::aboveF4, vcab::P::unvoicedAboveF4,
-                          vcab::P::pitchMin, vcab::P::pitchMax, vcab::P::inputChannel };
+const vcab::shift::P kRows[] = { vcab::shift::P::pitch, vcab::shift::P::formant, vcab::shift::P::unvoicedFormant, vcab::shift::P::warpMode, vcab::shift::P::aboveF4, vcab::shift::P::unvoicedAboveF4,
+                          vcab::shift::P::pitchMin, vcab::shift::P::pitchMax, vcab::shift::P::inputChannel };
 } // namespace
 
 VcabShiftEditor::VcabShiftEditor (VcabShiftProcessor& p)
@@ -37,28 +37,28 @@ VcabShiftEditor::VcabShiftEditor (VcabShiftProcessor& p)
 
     for (auto id : kRows)
     {
-        const auto& info = vcab::paramInfo (id);
+        const auto& info = vcab::shift::paramInfo (id);
         auto r = std::make_unique<Row>();
         r->id = id;
         r->label.setText (utf8 (info.name), juce::dontSendNotification);
         r->label.setColour (juce::Label::textColourId, kText);
         r->label.setTooltip (utf8 (info.help));
         addAndMakeVisible (r->label);
-        if (info.type == vcab::ParamType::choice)
+        if (info.type == vcab::shift::ParamType::choice)
         {
             r->combo = std::make_unique<juce::ComboBox>();
             for (size_t i = 0; i < info.choices.size(); ++i)
                 r->combo->addItem (utf8 (info.choices[i]), static_cast<int> (i) + 1);
             r->combo->setTooltip (utf8 (info.help));
             addAndMakeVisible (*r->combo);
-            if (id == vcab::P::inputChannel)
+            if (id == vcab::shift::P::inputChannel)
             {
                 // 「自動」の項目の文字が変わるので、パラメータとは自前でつなぐ（timerCallback で選択をそろえる）
                 r->combo->onChange = [this, combo = r->combo.get()]
                 {
                     const int index = combo->getSelectedItemIndex();
-                    auto* param = proc.param (vcab::P::inputChannel);
-                    if (index < 0 || index == static_cast<int> (std::lround (proc.value (vcab::P::inputChannel))))
+                    auto* param = proc.param (vcab::shift::P::inputChannel);
+                    if (index < 0 || index == static_cast<int> (std::lround (proc.value (vcab::shift::P::inputChannel))))
                         return;
                     param->beginChangeGesture();
                     param->setValueNotifyingHost (param->convertTo0to1 (static_cast<float> (index)));
@@ -93,9 +93,9 @@ VcabShiftEditor::VcabShiftEditor (VcabShiftProcessor& p)
                 return;
             if (safe->measuring)
                 safe->finishMeasure (false);
-            for (const auto& info : vcab::paramTable())
+            for (const auto& info : vcab::shift::paramTable())
             {
-                if (info.id == vcab::P::inputChannel)
+                if (info.id == vcab::shift::P::inputChannel)
                     continue;
                 auto* param = safe->proc.param (info.id);
                 param->beginChangeGesture();
@@ -144,7 +144,7 @@ VcabShiftEditor::~VcabShiftEditor()
     setLookAndFeel (nullptr);
 }
 
-void VcabShiftEditor::setParamValue (vcab::P id, float v)
+void VcabShiftEditor::setParamValue (vcab::shift::P id, float v)
 {
     auto* p = proc.param (id);
     p->beginChangeGesture();
@@ -154,8 +154,8 @@ void VcabShiftEditor::setParamValue (vcab::P id, float v)
 
 void VcabShiftEditor::startMeasure()
 {
-    savedMin = proc.value (vcab::P::pitchMin);
-    setParamValue (vcab::P::pitchMin, vcab::paramInfo (vcab::P::pitchMin).minValue);
+    savedMin = proc.value (vcab::shift::P::pitchMin);
+    setParamValue (vcab::shift::P::pitchMin, vcab::shift::paramInfo (vcab::shift::P::pitchMin).minValue);
     f0Samples.clear();
     lastFrameCount = proc.status().voicingCount.load(); // 押す前のフレームを、新しいフレームとみなさないように
     measuring = true;
@@ -171,14 +171,14 @@ void VcabShiftEditor::finishMeasure (bool apply)
     {
         std::sort (f0Samples.begin(), f0Samples.end());
         auto at = [&] (float q) { return f0Samples[static_cast<size_t> (juce::jlimit (0, n - 1, juce::roundToInt (q * static_cast<float> (n - 1))))]; };
-        const auto& minInfo = vcab::paramInfo (vcab::P::pitchMin);
+        const auto& minInfo = vcab::shift::paramInfo (vcab::shift::P::pitchMin);
         const float lo = juce::jlimit (minInfo.minValue, minInfo.maxValue, std::round (at (kFitLowPct) * std::exp2 (-kFitMargin / 12.0f)));
-        setParamValue (vcab::P::pitchMin, lo);
+        setParamValue (vcab::shift::P::pitchMin, lo);
         fitButton.setButtonText (utf8 ("探索下限を ") + juce::String (juce::roundToInt (lo)) + utf8 (" Hz にしました"));
     }
     else
     {
-        setParamValue (vcab::P::pitchMin, savedMin);
+        setParamValue (vcab::shift::P::pitchMin, savedMin);
         fitButton.setButtonText (apply ? utf8 ("声を拾えませんでした") : utf8 ("取りやめました"));
     }
     messageUntil = juce::Time::getMillisecondCounterHiRes() + kFitMessageMs;
@@ -215,7 +215,7 @@ void VcabShiftEditor::updateMeasure()
                                  + " / " + juce::String (kFitNeeded / kTimerHz) + utf8 (" 秒"));
 }
 
-VcabShiftEditor::Row* VcabShiftEditor::row (vcab::P id)
+VcabShiftEditor::Row* VcabShiftEditor::row (vcab::shift::P id)
 {
     for (auto& r : rows)
         if (r->id == id)
@@ -240,7 +240,7 @@ void VcabShiftEditor::resized()
     const juce::Font font { juce::FontOptions (kFont) };
     auto textWidth = [&font] (const juce::String& t) { return juce::roundToInt (juce::GlyphArrangement::getStringWidth (font, t)); };
     // 名前の欄の幅: 文字の幅＋Label の左の余白＋名前と部品の隙間
-    auto labelWidth = [&] (std::initializer_list<vcab::P> ids)
+    auto labelWidth = [&] (std::initializer_list<vcab::shift::P> ids)
     {
         int w = 0;
         for (auto id : ids)
@@ -260,9 +260,9 @@ void VcabShiftEditor::resized()
         }
         else
             h.removeFromRight (4);
-        auto* input = row (vcab::P::inputChannel);
+        auto* input = row (vcab::shift::P::inputChannel);
         input->combo->setBounds (h.removeFromRight (kInputComboWidth));
-        input->label.setBounds (h.removeFromRight (labelWidth ({ vcab::P::inputChannel })));
+        input->label.setBounds (h.removeFromRight (labelWidth ({ vcab::shift::P::inputChannel })));
     }
 
     // 操作の帯（3 行 3 列）: 声に合わせる・探索下限・探索上限 ｜ ピッチ・有声フォルマント・無声フォルマント ｜ 動かし方・有声F4以降・無声F4以降
@@ -270,17 +270,17 @@ void VcabShiftEditor::resized()
     stripArea = r.removeFromTop (kStripRow * 3 + 14);
     {
         auto s = stripArea.reduced (10, 7);
-        auto comboWidth = [&] (vcab::P id)
+        auto comboWidth = [&] (vcab::shift::P id)
         {
             int w = 0;
-            for (const auto* c : vcab::paramInfo (id).choices)
+            for (const auto* c : vcab::shift::paramInfo (id).choices)
                 w = std::max (w, textWidth (utf8 (c)));
             return w + kComboExtra;
         };
-        const int label1 = labelWidth ({ vcab::P::pitchMin, vcab::P::pitchMax });
-        const int label2 = labelWidth ({ vcab::P::pitch, vcab::P::formant, vcab::P::unvoicedFormant });
-        const int label3 = labelWidth ({ vcab::P::warpMode, vcab::P::aboveF4, vcab::P::unvoicedAboveF4 });
-        const int combo3 = std::max ({ comboWidth (vcab::P::warpMode), comboWidth (vcab::P::aboveF4), comboWidth (vcab::P::unvoicedAboveF4) });
+        const int label1 = labelWidth ({ vcab::shift::P::pitchMin, vcab::shift::P::pitchMax });
+        const int label2 = labelWidth ({ vcab::shift::P::pitch, vcab::shift::P::formant, vcab::shift::P::unvoicedFormant });
+        const int label3 = labelWidth ({ vcab::shift::P::warpMode, vcab::shift::P::aboveF4, vcab::shift::P::unvoicedAboveF4 });
+        const int combo3 = std::max ({ comboWidth (vcab::shift::P::warpMode), comboWidth (vcab::shift::P::aboveF4), comboWidth (vcab::shift::P::unvoicedAboveF4) });
         const int gap = 18;
         auto col3 = s.removeFromRight (label3 + combo3);
         s.removeFromRight (gap);
@@ -289,7 +289,7 @@ void VcabShiftEditor::resized()
         s.removeFromLeft (gap);
         auto col2 = s.removeFromLeft (label2 + bar);
 
-        auto place = [this] (vcab::P id, juce::Rectangle<int> line, int labelW, int controlW)
+        auto place = [this] (vcab::shift::P id, juce::Rectangle<int> line, int labelW, int controlW)
         {
             auto* rw = row (id);
             line = line.reduced (0, 3);
@@ -301,14 +301,14 @@ void VcabShiftEditor::resized()
                 rw->combo->setBounds (line);
         };
         fitButton.setBounds (col1.removeFromTop (kStripRow).reduced (0, 3));
-        place (vcab::P::pitchMin, col1.removeFromTop (kStripRow), label1, bar);
-        place (vcab::P::pitchMax, col1.removeFromTop (kStripRow), label1, bar);
-        place (vcab::P::pitch, col2.removeFromTop (kStripRow), label2, bar);
-        place (vcab::P::formant, col2.removeFromTop (kStripRow), label2, bar);
-        place (vcab::P::unvoicedFormant, col2.removeFromTop (kStripRow), label2, bar);
-        place (vcab::P::warpMode, col3.removeFromTop (kStripRow), label3, combo3);
-        place (vcab::P::aboveF4, col3.removeFromTop (kStripRow), label3, combo3);
-        place (vcab::P::unvoicedAboveF4, col3.removeFromTop (kStripRow), label3, combo3);
+        place (vcab::shift::P::pitchMin, col1.removeFromTop (kStripRow), label1, bar);
+        place (vcab::shift::P::pitchMax, col1.removeFromTop (kStripRow), label1, bar);
+        place (vcab::shift::P::pitch, col2.removeFromTop (kStripRow), label2, bar);
+        place (vcab::shift::P::formant, col2.removeFromTop (kStripRow), label2, bar);
+        place (vcab::shift::P::unvoicedFormant, col2.removeFromTop (kStripRow), label2, bar);
+        place (vcab::shift::P::warpMode, col3.removeFromTop (kStripRow), label3, combo3);
+        place (vcab::shift::P::aboveF4, col3.removeFromTop (kStripRow), label3, combo3);
+        place (vcab::shift::P::unvoicedAboveF4, col3.removeFromTop (kStripRow), label3, combo3);
     }
 
     // スペクトル（残り全部）
@@ -321,8 +321,8 @@ void VcabShiftEditor::timerCallback()
     updateMeasure();
 
     // 一律のときは有声F4以降と無声F4以降を使わないので、灰色にする
-    const bool on = proc.currentSettings().warpMode != vcab::WarpMode::uniform;
-    for (auto id : { vcab::P::aboveF4, vcab::P::unvoicedAboveF4 })
+    const bool on = proc.currentSettings().warpMode != vcab::shift::WarpMode::uniform;
+    for (auto id : { vcab::shift::P::aboveF4, vcab::shift::P::unvoicedAboveF4 })
         if (auto* r = row (id))
         {
             r->label.setAlpha (on ? 1.0f : 0.45f);
@@ -331,10 +331,10 @@ void VcabShiftEditor::timerCallback()
         }
 
     // 入力チャンネルの「自動」に、いま使っているチャンネルを添える
-    if (auto* r = row (vcab::P::inputChannel))
+    if (auto* r = row (vcab::shift::P::inputChannel))
     {
         const auto text = utf8 ("自動（") + (proc.status().channel.load() == 1 ? "2" : "1") + utf8 ("ch を使用中）");
-        const auto& info = vcab::paramInfo (vcab::P::inputChannel);
+        const auto& info = vcab::shift::paramInfo (vcab::shift::P::inputChannel);
         auto* combo = r->combo.get();
         if (combo->getItemText (0) != text && ! combo->isPopupActive())
         {
@@ -343,7 +343,7 @@ void VcabShiftEditor::timerCallback()
             for (size_t i = 1; i < info.choices.size(); ++i)
                 combo->addItem (utf8 (info.choices[i]), static_cast<int> (i) + 1);
         }
-        const int index = static_cast<int> (std::lround (proc.value (vcab::P::inputChannel)));
+        const int index = static_cast<int> (std::lround (proc.value (vcab::shift::P::inputChannel)));
         if (combo->getSelectedItemIndex() != index)
             combo->setSelectedItemIndex (index, juce::dontSendNotification);
     }

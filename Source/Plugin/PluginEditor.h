@@ -21,7 +21,7 @@ public:
 private:
     struct Row
     {
-        vcab::P id;
+        vcab::shift::P id;
         juce::Label label;
         std::unique_ptr<juce::Slider> slider;
         std::unique_ptr<juce::ComboBox> combo;
@@ -49,8 +49,8 @@ private:
     void startMeasure();
     void finishMeasure (bool apply);
     void updateMeasure(); // タイマーごと: 声の高さを集め、足りたら（または時間切れで）終える
-    void setParamValue (vcab::P id, float v);
+    void setParamValue (vcab::shift::P id, float v);
 
     void timerCallback() override;
-    Row* row (vcab::P id);
+    Row* row (vcab::shift::P id);
 };

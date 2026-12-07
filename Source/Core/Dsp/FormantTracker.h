@@ -6,7 +6,7 @@
 #include <complex>
 #include <vector>
 
-namespace vcab
+namespace vcab::shift
 {
 
 struct FormantFrame
@@ -62,4 +62,4 @@ private:
     bool findRoots();
 };
 
-} // namespace vcab
+} // namespace vcab::shift
