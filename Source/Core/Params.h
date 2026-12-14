@@ -24,6 +24,13 @@ enum class P : int
     pitchMin,
     pitchMax,
     inputChannel,
+    // 高さに応じた可変（4.2）: 曲線の点（入力の高さ Hz と、つまみに足す半音）。ピッチとフォルマントで 4 つ分の枠（使うのは先頭から点の数だけ）
+    vpHz1, vpHz2, vpHz3, vpHz4,
+    vpSt1, vpSt2, vpSt3, vpSt4,
+    vfHz1, vfHz2, vfHz3, vfHz4,
+    vfSt1, vfSt2, vfSt3, vfSt4,
+    vpTime, vfTime,
+    vpCount, vfCount, // 使う点の数（先頭からこの数だけ使う）
     count
 };
 
@@ -63,25 +70,48 @@ constexpr std::array<FormantRange, 4> kFormantRanges { { { 180.0f, 1100.0f, 500.
                                                          { 2500.0f, 5000.0f, 3500.0f } } };
 constexpr float kMinAnchorRatio = 1.15f; // 目印どうしを離す倍率
 
+// 高さに応じた可変の曲線（4.2）。点は 2〜4 つ（先頭から n 個を使う。並びは自由。使うときに高さの順に並べる）。
+// 点の間は高さの対数の上で単調な 3 次補間（点を通り、はみ出さない。両端の傾きは 0）、両端より外は端の点の値
+constexpr int kCurvePoints = 4, kCurveMinPoints = 2, kCurveDefaultPoints = 2;
+constexpr std::array<float, kCurvePoints> kCurveDefaultHz { 120.0f, 300.0f, 160.0f, 200.0f };
+struct Curve
+{
+    std::array<float, kCurvePoints> hz = kCurveDefaultHz;
+    std::array<float, kCurvePoints> st {}; // 半音（つまみに足す分）
+    int n = kCurveDefaultPoints;           // 使う点の数
+    bool flat() const
+    {
+        for (int i = 0; i < n; ++i)
+            if (st[static_cast<size_t> (i)] != 0.0f)
+                return false;
+        return true;
+    }
+    float at (float f) const; // 入力の高さ f（Hz）での値（半音）
+    bool operator== (const Curve& o) const { return hz == o.hz && st == o.st && n == o.n; }
+};
+
 // 処理に渡す設定（パラメータの値を型の付いた形にしたもの）。
 // ここの初期値は、fromValues で上書きするまでの仮の値（表の初期値と同じにしておく。Params.cpp の assert で確かめている）
 struct Settings
 {
     float pitch = 12.0f;   // 半音
-    float formant = 5.0f;  // 半音
-    float unvoicedFormant = 5.0f; // 無声音の分（半音。有声音のフォルマントのつまみの代わりに使う）
-    std::array<float, 4> unvoicedDelta { 0.0f, 1.0f, -1.0f, -1.0f }; // 無声音の F1〜F4 の差（半音。位置は有声と同じ）
+    float formant = 6.0f;  // 半音
+    float unvoicedFormant = 6.0f; // 無声音の分（半音。有声音のフォルマントのつまみの代わりに使う）
+    std::array<float, 4> unvoicedDelta { 0.0f, 0.0f, 0.0f, 0.0f }; // 無声音の F1〜F4 の差（半音。位置は有声と同じ）
     AboveF4 unvoicedAboveF4 = AboveF4::followF4;
     WarpMode warpMode = WarpMode::formants;
-    std::array<float, 4> delta { 0.0f, 1.0f, 0.0f, -1.0f };          // 半音
+    std::array<float, 4> delta { 0.0f, 0.0f, 0.0f, 0.0f };          // 半音
     std::array<float, 4> anchor { 500.0f, 1400.0f, 2700.0f, 3500.0f }; // Hz
     AboveF4 aboveF4 = AboveF4::followF4;
     // 声に追従する EQ（dB）。有声は 基音・F1〜F4、無声は F1〜F4（位置はどれも動かした後）
-    std::array<float, 5> eq { 0.0f, 0.0f, 0.0f, 0.0f, -3.0f };
-    std::array<float, 4> unvoicedEq { -3.0f, 0.0f, 0.0f, -3.0f };
+    std::array<float, 5> eq { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    std::array<float, 4> unvoicedEq { 0.0f, 0.0f, 0.0f, 0.0f };
     float pitchMin = 80.0f; // Hz
     float pitchMax = 600.0f;
     InputChannel inputChannel = InputChannel::automatic;
+    // 高さに応じた可変（4.2）。高さが取れないフレームでは 0（つまみのとおり）へ向かう。どれも時定数（ms）でならす
+    Curve pitchCurve, formantCurve;
+    float pitchCurveTime = 30.0f, formantCurveTime = 30.0f;
 
     static Settings fromValues (const std::array<float, kNumParams>& v);
 };

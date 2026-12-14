@@ -9,7 +9,6 @@ constexpr int kHeader = 44;      // 上の段: 名前、入力チャンネル、
 constexpr int kStripRow = 34;    // 操作の帯の 1 行
 constexpr int kButtonWidth = 120;
 constexpr int kInputComboWidth = 176; // VcabDenoise の入力チャンネルの選択欄と同じ幅
-constexpr int kComboExtra = 46;       // 選択欄の、文字の幅に足す分（左右の余白と、右の矢印）
 constexpr int kLabelInset = 5;        // Label の文字の左の余白（JUCE の標準）
 constexpr int kLabelGap = 12;         // 名前と部品の隙間
 constexpr int kTimerHz = 30;          // 画面の更新（「声に合わせる」は、この回数ごとに声の高さを 1 つ集める）
@@ -23,8 +22,8 @@ constexpr int kFitMinimum = 1 * kTimerHz;  // 時間切れのとき、これだ�
 constexpr float kFitLowPct = 0.05f;        // 測った声の低い側（5% 点）から
 constexpr float kFitMargin = 5.0f;         // この半音だけ下を探索下限にする
 
-// 画面に出すパラメータ（F1〜F4 の差と位置は、グラフの点で操作する）
-const vcab::shift::P kRows[] = { vcab::shift::P::pitch, vcab::shift::P::formant, vcab::shift::P::unvoicedFormant, vcab::shift::P::warpMode, vcab::shift::P::aboveF4, vcab::shift::P::unvoicedAboveF4,
+// 画面に出すパラメータ（F1〜F4 の差と位置は、グラフの点で操作する。動かし方・有声F4以降・無声F4以降は、グラフの中に出す）
+const vcab::shift::P kRows[] = { vcab::shift::P::pitch, vcab::shift::P::formant, vcab::shift::P::unvoicedFormant,
                           vcab::shift::P::pitchMin, vcab::shift::P::pitchMax, vcab::shift::P::inputChannel };
 } // namespace
 
@@ -130,6 +129,29 @@ VcabShiftEditor::VcabShiftEditor (VcabShiftProcessor& p)
     };
     addAndMakeVisible (fitButton);
     addAndMakeVisible (spectrum);
+
+    // グラフの表示の切り替え（上から 可変 / 追従 / EQ。spectrum の setView の番号は 2 / 0 / 1）
+    {
+        const int views[] = { 2, 0, 1 };
+        const char* names[] = { "可変", "追従", "EQ" };
+        const char* tips[] = {
+            "グラフに、入力の声の高さに応じてピッチと有声フォルマントを変える曲線を出します。点はドラッグで動かし、何もないところの右クリックで足し、点の右クリックで消します。",
+            "グラフに、フォルマントの動く量の線と F1〜F4 の点、動かし方・有声F4以降・無声F4以降を出します。",
+            "グラフに、声に追従する EQ の線と点（基音・F1〜F4）を出します。" };
+        for (size_t k = 0; k < viewButtons.size(); ++k)
+        {
+            auto& b = viewButtons[k];
+            b.setButtonText (utf8 (names[k]));
+            b.setTooltip (utf8 (tips[k]));
+            b.setClickingTogglesState (true);
+            b.setRadioGroupId (1);
+            b.setColour (juce::TextButton::buttonOnColourId, kWarpColour.withAlpha (0.55f));
+            b.setColour (juce::TextButton::textColourOnId, kText);
+            b.setToggleState (spectrum.view() == views[k], juce::dontSendNotification);
+            b.onClick = [this, &b, v = views[k]] { if (b.getToggleState()) spectrum.setView (v); };
+            addAndMakeVisible (b);
+        }
+    }
 
     setSize (kWidth, kHeight);
     timerCallback();
@@ -265,24 +287,15 @@ void VcabShiftEditor::resized()
         input->label.setBounds (h.removeFromRight (labelWidth ({ vcab::shift::P::inputChannel })));
     }
 
-    // 操作の帯（3 行 3 列）: 声に合わせる・探索下限・探索上限 ｜ ピッチ・有声フォルマント・無声フォルマント ｜ 動かし方・有声F4以降・無声F4以降
-    // 右の列の選択欄は、中の文字が切れない幅（2 つのうち広いほう）にそろえ、残りを左の 2 列で分ける（バーの長さは同じ）
+    // 操作の帯（3 行 3 列）: 声に合わせる・探索下限・探索上限 ｜ ピッチ・有声フォルマント・無声フォルマント ｜ グラフの切り替え（可変・追従・EQ）
+    // 右の列はボタンの幅。残りを左の 2 列で分ける（バーの長さは同じ）
     stripArea = r.removeFromTop (kStripRow * 3 + 14);
     {
         auto s = stripArea.reduced (10, 7);
-        auto comboWidth = [&] (vcab::shift::P id)
-        {
-            int w = 0;
-            for (const auto* c : vcab::shift::paramInfo (id).choices)
-                w = std::max (w, textWidth (utf8 (c)));
-            return w + kComboExtra;
-        };
         const int label1 = labelWidth ({ vcab::shift::P::pitchMin, vcab::shift::P::pitchMax });
         const int label2 = labelWidth ({ vcab::shift::P::pitch, vcab::shift::P::formant, vcab::shift::P::unvoicedFormant });
-        const int label3 = labelWidth ({ vcab::shift::P::warpMode, vcab::shift::P::aboveF4, vcab::shift::P::unvoicedAboveF4 });
-        const int combo3 = std::max ({ comboWidth (vcab::shift::P::warpMode), comboWidth (vcab::shift::P::aboveF4), comboWidth (vcab::shift::P::unvoicedAboveF4) });
         const int gap = 18;
-        auto col3 = s.removeFromRight (label3 + combo3);
+        auto col3 = s.removeFromRight (kButtonWidth);
         s.removeFromRight (gap);
         const int bar = (s.getWidth() - gap - label1 - label2) / 2;
         auto col1 = s.removeFromLeft (label1 + bar);
@@ -306,9 +319,8 @@ void VcabShiftEditor::resized()
         place (vcab::shift::P::pitch, col2.removeFromTop (kStripRow), label2, bar);
         place (vcab::shift::P::formant, col2.removeFromTop (kStripRow), label2, bar);
         place (vcab::shift::P::unvoicedFormant, col2.removeFromTop (kStripRow), label2, bar);
-        place (vcab::shift::P::warpMode, col3.removeFromTop (kStripRow), label3, combo3);
-        place (vcab::shift::P::aboveF4, col3.removeFromTop (kStripRow), label3, combo3);
-        place (vcab::shift::P::unvoicedAboveF4, col3.removeFromTop (kStripRow), label3, combo3);
+        for (auto& b : viewButtons)
+            b.setBounds (col3.removeFromTop (kStripRow).reduced (0, 3));
     }
 
     // スペクトル（残り全部）
@@ -319,16 +331,6 @@ void VcabShiftEditor::resized()
 void VcabShiftEditor::timerCallback()
 {
     updateMeasure();
-
-    // 一律のときは有声F4以降と無声F4以降を使わないので、灰色にする
-    const bool on = proc.currentSettings().warpMode != vcab::shift::WarpMode::uniform;
-    for (auto id : { vcab::shift::P::aboveF4, vcab::shift::P::unvoicedAboveF4 })
-        if (auto* r = row (id))
-        {
-            r->label.setAlpha (on ? 1.0f : 0.45f);
-            r->combo->setEnabled (on);
-            r->combo->setAlpha (on ? 1.0f : 0.45f);
-        }
 
     // 入力チャンネルの「自動」に、いま使っているチャンネルを添える
     if (auto* r = row (vcab::shift::P::inputChannel))

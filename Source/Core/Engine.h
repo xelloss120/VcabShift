@@ -12,6 +12,7 @@
 #include "Dsp/PitchRepair.h"
 #include "Dsp/WarpMap.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -27,6 +28,8 @@ struct EngineStatus
     std::array<std::atomic<float>, 4> formant {};
     std::array<std::atomic<bool>, 4> tracked {};
     std::atomic<int> channel { 0 };
+    // 高さに応じた可変（4.2）の、いまの量（半音。ならした後）
+    std::atomic<float> curvePitch { 0.0f }, curveFormant { 0.0f };
 
     // 有声・無声の履歴（フレームごと。番号 % kVoicingHistory の位置に書く）。voicingCount はこれまでのフレームの数
     static constexpr int kVoicingHistory = 1024;
@@ -83,6 +86,7 @@ private:
         bool voiced = false;
         float period = 0.0f;  // 標本数（元の標本化周波数）
         FormantFrame fm;
+        float pitchShift = 0.0f, formantShift = 0.0f; // 高さに応じた可変（4.2）で、つまみに足す量（半音。ならした後）
     };
     struct Mark
     {
@@ -132,6 +136,7 @@ private:
     PitchRepair repair;
     std::vector<float> repairWin; // 決まったフレームの窓（PitchRepair に渡す）
     float levelPeak = -120.0f;
+    float curvePitch = 0.0f, curveFormant = 0.0f; // 高さに応じた可変（4.2）の、ならした量（半音）
     float rawPeak = -120.0f;    // 分析した時点での、最近の一番大きい音（dB。有声・無声の手がかり用）
     Fft cueFft;
     std::vector<Fft::Complex> cueBuf;
@@ -190,12 +195,13 @@ private:
     bool firstVoicedMark (const Frame& f, int64_t from, int64_t& t, int64_t& readyAt);
     void synthesize (int64_t blockStart, int64_t blockEnd);
     void writeGrain (std::vector<float>& acc, double centreOut, int halfOut, int64_t from);
-    bool startVoicedRun (int64_t o, double p);
+    bool startVoicedRun (int64_t o);
     bool makeGrain (int64_t centreIn, float halfIn, int halfOut, float ratio, const WarpMap* correction, int lifter, int stream, bool powerWindow);
     // 有声の断片の形: 一律の倍率、伸縮後と元の半分の長さ、補正の包絡の残す長さ
     struct VoicedShape
     {
         float ratio = 1.0f;
+        double pitchRatio = 1.0; // ピッチの倍率（つまみ＋高さに応じた可変）。出力の印の間隔は 周期 / この値
         int halfOut = 0;
         float halfIn = 0.0f;
         int lifter = 0;
@@ -215,6 +221,9 @@ private:
     // 声の終わりのつなぎで、有声の流れを延ばすときの元の印（最後に断片を作った有声の印）
     Mark tailMark {};
     float ratioFor (const Frame& f, int stream); // stream: 0 = 有声、1 = 無声
+    // つまみに、高さに応じた可変（4.2）の分を足した量（半音。つまみの範囲 ±24 で止める）。フォルマントは有声の分（無声にはかけない）
+    float pitchWithCurve (const Frame& f) const { return std::clamp (settings.pitch + f.pitchShift, -24.0f, 24.0f); }
+    float formantWithCurve (const Frame& f) const { return std::clamp (settings.formant + f.formantShift, -24.0f, 24.0f); }
     const WarpMap* correctionFor (int stream) const { return warps[static_cast<size_t> (stream)].map.isUniform() ? nullptr : &warps[static_cast<size_t> (stream)].map; }
 
     float x (int64_t t) const { return t < 0 ? 0.0f : xRing[static_cast<size_t> (t & xMask)]; }

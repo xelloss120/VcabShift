@@ -3,6 +3,7 @@
 #include "Dsp/FollowEq.h"
 
 #include <cmath>
+#include <tuple>
 
 using namespace editor;
 
@@ -12,6 +13,10 @@ constexpr float kHitRadius = 11.0f;
 constexpr float kPointRadius = 6.5f;
 constexpr float kUnvoicedOffset = 13.0f; // 無声の点を、有声の点から右へずらして描く量（画素）
 constexpr float kSmooth = 0.6f; // 前のフレームの重み（パワー）
+// グラフの中の左上に重ねる部品（「追従」の選択欄、「可変」の時定数のつまみ）
+constexpr int kOverlayInset = 6, kOverlayRow = 22, kOverlayStep = 26;
+constexpr int kModeLabelWidth = 96, kComboExtra = 46; // 選択欄の、文字の幅に足す分（左右の余白と、右の矢印）
+constexpr int kTimeLabelWidth = 180, kTimeWidth = 330;
 } // namespace
 
 SpectrumView::SpectrumView (VcabShiftProcessor& p) : proc (p)
@@ -35,37 +40,79 @@ SpectrumView::SpectrumView (VcabShiftProcessor& p) : proc (p)
     pullBuf.assign (SpectrumFifo::kSize, 0.0f);
     work.assign (kFftSize, {});
 
-    // 右上の切り替え（フォルマント / EQ）
-    for (auto* b : { &formantTab, &eqTab })
+    // 「可変」の時定数のつまみ（グラフの中の左上）
+    auto& apvts = proc.state();
+    for (auto [label, slider, attach, id] : { std::tuple { &vpTimeLabel, &vpTimeSlider, &vpTimeAttach, vcab::shift::P::vpTime },
+                                              std::tuple { &vfTimeLabel, &vfTimeSlider, &vfTimeAttach, vcab::shift::P::vfTime } })
     {
-        b->setClickingTogglesState (true);
-        b->setRadioGroupId (1);
-        b->setColour (juce::TextButton::buttonColourId, kPanel);
-        b->setColour (juce::TextButton::buttonOnColourId, kWarpColour.withAlpha (0.55f));
-        b->setColour (juce::TextButton::textColourOffId, kDim);
-        b->setColour (juce::TextButton::textColourOnId, kText);
-        addAndMakeVisible (*b);
+        const auto& info = vcab::shift::paramInfo (id);
+        setupOverlayLabel (*label, info);
+        slider->setTooltip (utf8 (info.help));
+        *attach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, info.key, *slider);
+        addChildComponent (*label);
+        addChildComponent (*slider);
     }
-    formantTab.setButtonText (utf8 ("フォルマント"));
-    formantTab.setTooltip (utf8 ("グラフに、フォルマントの動く量の線と F1〜F4 の点を出します。"));
-    formantTab.setConnectedEdges (juce::Button::ConnectedOnRight);
-    formantTab.onClick = [this] { if (formantTab.getToggleState()) setEqView (false); };
-    eqTab.setButtonText ("EQ");
-    eqTab.setTooltip (utf8 ("グラフに、声に追従する EQ の線と点（基音・F1〜F4）を出します。"));
-    eqTab.setConnectedEdges (juce::Button::ConnectedOnLeft);
-    eqTab.onClick = [this] { if (eqTab.getToggleState()) setEqView (true); };
 
-    setEqView (proc.eqView);
+    // 「追従」の、動かし方・有声F4以降・無声F4以降（グラフの中の左上。EQ には関係しないので「EQ」には出さない）
+    {
+        const vcab::shift::P ids[] = { vcab::shift::P::warpMode, vcab::shift::P::aboveF4, vcab::shift::P::unvoicedAboveF4 };
+        for (size_t k = 0; k < 3; ++k)
+        {
+            const auto& info = vcab::shift::paramInfo (ids[k]);
+            auto& label = modeLabel[k];
+            auto& combo = modeCombo[k];
+            setupOverlayLabel (label, info);
+            for (size_t i = 0; i < info.choices.size(); ++i)
+                combo.addItem (utf8 (info.choices[i]), static_cast<int> (i) + 1);
+            combo.setTooltip (utf8 (info.help));
+            modeAttach[k] = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, info.key, combo);
+            addChildComponent (label);
+            addChildComponent (combo);
+        }
+    }
+
+    setView (proc.curveView ? 2 : proc.eqView ? 1 : 0);
     updateWarp();
     startTimerHz (30);
 }
 
-void SpectrumView::setEqView (bool on)
+void SpectrumView::setupOverlayLabel (juce::Label& label, const vcab::shift::ParamInfo& info)
 {
-    proc.eqView = on;
-    (on ? eqTab : formantTab).setToggleState (true, juce::dontSendNotification);
+    label.setText (utf8 (info.name), juce::dontSendNotification);
+    label.setColour (juce::Label::textColourId, kText);
+    label.setColour (juce::Label::backgroundColourId, kGraph.withAlpha (0.8f));
+    label.setFont (juce::FontOptions (kFont - 2.0f));
+    label.setTooltip (utf8 (info.help));
+}
+
+void SpectrumView::setView (int view)
+{
+    proc.curveView = view == 2;
+    if (view < 2)
+        proc.eqView = view == 1;
+    const bool on = view == 1;
+    for (size_t k = 0; k < 3; ++k)
+    {
+        modeLabel[k].setVisible (view == 0);
+        modeCombo[k].setVisible (view == 0);
+    }
+    for (juce::Component* c : { static_cast<juce::Component*> (&vpTimeLabel), static_cast<juce::Component*> (&vpTimeSlider),
+                                static_cast<juce::Component*> (&vfTimeLabel), static_cast<juce::Component*> (&vfTimeSlider) })
+        c->setVisible (view == 2);
     hoverPoint = -1;
-    // どちらの表示にも共通の、スペクトル・探す範囲・履歴の帯の説明（前と後ろ）
+    if (view == 2)
+    {
+        setTooltip (utf8 ("入力の声の高さ（横軸）に応じて、ピッチと有声フォルマントのつまみに足す量（縦軸、半音）。\n"
+                          "橙の線と丸: ピッチ。桃の線とひし形: 有声フォルマント（無声音にはかけません）。\n"
+                          "点は上下左右にドラッグ。何もないところを右クリックで点を足し、点を右クリックで消します（2〜4 つ）。\n"
+                          "点の間はなめらかな曲線で、両端より外は端の点の値です。ホイールで 0.5 半音ずつ。点のダブルクリックで 0 に戻します。\n"
+                          "声の高さが取れないとき（無声音、黙っている間）は 0（つまみのとおり）へ戻ります。量は左上の時定数でならします。\n"
+                          "青の点線: いまの入力の声の高さ。白い輪: いま実際に足している量（ならした後）。\n"
+                          "薄い青の範囲: 声の高さを探す範囲（探索下限〜上限）。"));
+        repaint();
+        return;
+    }
+    // 追従と EQ に共通の、スペクトル・探す範囲・履歴の帯の説明（前と後ろ）
     const char* head = "青: 入力、橙: 出力のスペクトル（左の目盛り）。\n";
     const char* tail = "薄い青の範囲: 声の高さを探す範囲（探索下限〜上限）。\n"
                        "下端の帯: 直近 3 秒の有声（青）と無声（灰）。右端が今で、左へ流れます（周波数の目盛りとは関係ありません）。";
@@ -81,18 +128,37 @@ void SpectrumView::setEqView (bool on)
           "（無声フォルマントが有声フォルマントより 3 半音小さければ、差 0 のひし形は -3 の高さに来ます。ひし形の数字は、無声フォルマントからの差）。\n"
           "F1〜F4 の丸を上下にドラッグ（左右は声に合わせて動きます）。動かし方が「帯域固定」のときは、上下左右にドラッグ。\n"
           "ひし形は上下だけ（位置は丸と同じで、重ならないよう少し右に描いています）。\n"
-          "ホイールで 0.5 半音ずつ。ダブルクリックで 0 に戻します。\n";
+          "ホイールで 0.5 半音ずつ。ダブルクリックで 0 に戻します。\n"
+          "左上: 動かし方・有声F4以降・無声F4以降（EQ には関係しません）。\n";
     setTooltip (utf8 (head) + utf8 (body) + utf8 (tail));
     repaint();
 }
 
 void SpectrumView::resized()
 {
-    // 右上（グラフの右端にそろえる）
+    // グラフの中の左上に重ねる部品（1 行目の位置。行ごとに kOverlayStep ずつ下へ）
     const auto a = plotArea();
-    auto r = juce::Rectangle<int> (juce::roundToInt (a.getRight()) - 156, 3, 156, 24);
-    eqTab.setBounds (r.removeFromRight (52));
-    formantTab.setBounds (r);
+    const auto origin = juce::Point<int> (juce::roundToInt (a.getX()) + kOverlayInset, juce::roundToInt (a.getY()) + kOverlayInset);
+    auto placeRows = [&] (int width, int labelWidth, std::initializer_list<std::pair<juce::Component*, juce::Component*>> rows)
+    {
+        auto t = juce::Rectangle<int> (origin.x, origin.y, width, kOverlayRow);
+        for (auto [label, control] : rows)
+        {
+            auto line = t;
+            label->setBounds (line.removeFromLeft (labelWidth));
+            control->setBounds (line);
+            t.translate (0, kOverlayStep);
+        }
+    };
+    // 「追従」の選択欄は、中の文字が切れない幅（3 つのうち広いほう）にそろえる
+    const juce::Font font { juce::FontOptions (kFont) };
+    int w = 0;
+    for (auto& c : modeCombo)
+        for (int i = 0; i < c.getNumItems(); ++i)
+            w = std::max (w, juce::roundToInt (juce::GlyphArrangement::getStringWidth (font, c.getItemText (i))));
+    placeRows (kModeLabelWidth + w + kComboExtra, kModeLabelWidth,
+               { { &modeLabel[0], &modeCombo[0] }, { &modeLabel[1], &modeCombo[1] }, { &modeLabel[2], &modeCombo[2] } });
+    placeRows (kTimeWidth, kTimeLabelWidth, { { &vpTimeLabel, &vpTimeSlider }, { &vfTimeLabel, &vfTimeSlider } });
 }
 
 SpectrumView::~SpectrumView()
@@ -117,6 +183,15 @@ void SpectrumView::timerCallback()
     computeSpectrum (inRing, inRingPos, inPow, inDb);
     computeSpectrum (outRing, outRingPos, outPow, outDb);
     updateWarp();
+
+    // 一律のときは有声F4以降と無声F4以降を使わないので、灰色にする
+    const bool aboveOn = settings.warpMode != vcab::shift::WarpMode::uniform;
+    for (size_t k = 1; k < 3; ++k)
+    {
+        modeLabel[k].setAlpha (aboveOn ? 1.0f : 0.45f);
+        modeCombo[k].setEnabled (aboveOn);
+        modeCombo[k].setAlpha (aboveOn ? 1.0f : 0.45f);
+    }
     repaint();
 }
 
@@ -262,6 +337,11 @@ int SpectrumView::hitPoint (juce::Point<float> p) const
 
 void SpectrumView::paint (juce::Graphics& g)
 {
+    if (curveView())
+    {
+        paintCurves (g);
+        return;
+    }
     g.fillAll (kGraph);
     const auto a = plotArea();
     g.setFont (juce::FontOptions (kFont - 3.0f));
@@ -618,6 +698,14 @@ void SpectrumView::end (vcab::shift::P id) { proc.param (id)->endChangeGesture()
 void SpectrumView::mouseMove (const juce::MouseEvent& e)
 {
     const int before = hoverPoint;
+    if (curveView())
+    {
+        hoverPoint = hitCurvePoint (e.position);
+        setMouseCursor (hoverPoint >= 0 ? juce::MouseCursor::UpDownLeftRightResizeCursor : juce::MouseCursor::NormalCursor);
+        if (before != hoverPoint)
+            repaint();
+        return;
+    }
     hoverPoint = hitPoint (e.position);
     setMouseCursor (hoverPoint >= 0 ? (movesSideways (hoverPoint) ? juce::MouseCursor::UpDownLeftRightResizeCursor
                                                                                   : juce::MouseCursor::UpDownResizeCursor)
@@ -639,6 +727,32 @@ void SpectrumView::mouseExit (const juce::MouseEvent&)
 void SpectrumView::mouseDown (const juce::MouseEvent& e)
 {
     updateWarp();
+    if (curveView())
+    {
+        if (e.mods.isPopupMenu())
+        {
+            drag = Drag::none;
+            dragPoint = -1;
+            // 右クリック: 点の上なら消し、何もないところなら足す
+            const int c = hitCurvePoint (e.position);
+            if (c >= 0)
+                removeCurvePoint (c);
+            else if (plotArea().contains (e.position))
+                addCurvePointNear (e.position);
+            hoverPoint = -1;
+            updateWarp();
+            repaint();
+            return;
+        }
+        dragPoint = hitCurvePoint (e.position);
+        drag = dragPoint >= 0 ? Drag::point : Drag::none;
+        if (dragPoint >= 0)
+        {
+            begin (curveHzParam (dragPoint));
+            begin (curveStParam (dragPoint));
+        }
+        return;
+    }
     dragPoint = hitPoint (e.position);
     if (dragPoint >= 0)
     {
@@ -653,7 +767,14 @@ void SpectrumView::mouseDown (const juce::MouseEvent& e)
 
 void SpectrumView::mouseDrag (const juce::MouseEvent& e)
 {
-    if (drag == Drag::point)
+    if (drag == Drag::point && curveView())
+    {
+        const int i = dragPoint;
+        const float off = i >= vcab::shift::kCurvePoints ? kUnvoicedOffset : 0.0f;
+        setParam (curveStParam (i), juce::jlimit (-12.0f, 12.0f, std::round (shiftForY (e.position.y) * 10.0f) / 10.0f));
+        setParam (curveHzParam (i), juce::jlimit (kCurveMinHz, kCurveMaxHz, std::round (curveHzForX (e.position.x - off))));
+    }
+    else if (drag == Drag::point)
     {
         const int i = dragPoint;
         const float delta = juce::jlimit (-12.0f, 12.0f, shiftForY (e.position.y) - pointOffset (i));
@@ -677,7 +798,12 @@ void SpectrumView::mouseDrag (const juce::MouseEvent& e)
 
 void SpectrumView::mouseUp (const juce::MouseEvent&)
 {
-    if (drag == Drag::point)
+    if (drag == Drag::point && curveView())
+    {
+        end (curveHzParam (dragPoint));
+        end (curveStParam (dragPoint));
+    }
+    else if (drag == Drag::point)
     {
         end (pointParam (dragPoint));
         if (movesSideways (dragPoint))
@@ -690,6 +816,19 @@ void SpectrumView::mouseUp (const juce::MouseEvent&)
 
 void SpectrumView::mouseDoubleClick (const juce::MouseEvent& e)
 {
+    if (curveView())
+    {
+        const int c = hitCurvePoint (e.position);
+        if (c >= 0)
+        {
+            begin (curveStParam (c));
+            setParam (curveStParam (c), 0.0f);
+            end (curveStParam (c));
+        }
+        updateWarp();
+        repaint();
+        return;
+    }
     const int i = hitPoint (e.position);
     if (i < 0)
         return;
@@ -711,6 +850,18 @@ void SpectrumView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseW
     const float step = (w.deltaY > 0.0f ? 0.5f : -0.5f);
     if (w.deltaY == 0.0f)
         return;
+    if (curveView())
+    {
+        const int c = hitCurvePoint (e.position);
+        if (c >= 0)
+        {
+            begin (curveStParam (c));
+            setParam (curveStParam (c), juce::jlimit (-12.0f, 12.0f, curvePointSt (c) + step));
+            end (curveStParam (c));
+        }
+        repaint();
+        return;
+    }
     const int i = hitPoint (e.position);
     if (i >= 0)
     {
@@ -720,4 +871,290 @@ void SpectrumView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseW
     }
     updateWarp();
     repaint();
+}
+
+// ---- 「可変」のグラフ（高さに応じた可変。4.2） ----
+
+float SpectrumView::xForCurveHz (float hz) const
+{
+    const auto a = plotArea();
+    return a.getX() + std::log (hz / kCurveMinHz) / std::log (kCurveMaxHz / kCurveMinHz) * a.getWidth();
+}
+
+float SpectrumView::curveHzForX (float x) const
+{
+    const auto a = plotArea();
+    return kCurveMinHz * std::pow (kCurveMaxHz / kCurveMinHz, (x - a.getX()) / a.getWidth());
+}
+
+vcab::shift::P SpectrumView::curveHzParam (int i)
+{
+    using vcab::shift::P;
+    const int n = vcab::shift::kCurvePoints;
+    return static_cast<P> (static_cast<int> (i < n ? P::vpHz1 : P::vfHz1) + i % n);
+}
+
+vcab::shift::P SpectrumView::curveStParam (int i)
+{
+    using vcab::shift::P;
+    const int n = vcab::shift::kCurvePoints;
+    return static_cast<P> (static_cast<int> (i < n ? P::vpSt1 : P::vfSt1) + i % n);
+}
+
+float SpectrumView::curvePointHz (int i) const
+{
+    const int n = vcab::shift::kCurvePoints;
+    return (i < n ? settings.pitchCurve : settings.formantCurve).hz[static_cast<size_t> (i % n)];
+}
+
+float SpectrumView::curvePointSt (int i) const
+{
+    const int n = vcab::shift::kCurvePoints;
+    return (i < n ? settings.pitchCurve : settings.formantCurve).st[static_cast<size_t> (i % n)];
+}
+
+bool SpectrumView::curvePointUsed (int i) const
+{
+    const int n = vcab::shift::kCurvePoints;
+    return i % n < (i < n ? settings.pitchCurve : settings.formantCurve).n;
+}
+
+void SpectrumView::addCurvePoint (bool formant, juce::Point<float> at)
+{
+    using vcab::shift::P;
+    const auto& c = formant ? settings.formantCurve : settings.pitchCurve;
+    if (c.n >= vcab::shift::kCurvePoints)
+        return;
+    const int i = (formant ? vcab::shift::kCurvePoints : 0) + c.n;
+    const float off = formant ? kUnvoicedOffset : 0.0f;
+    const P count = formant ? P::vfCount : P::vpCount;
+    for (P id : { curveHzParam (i), curveStParam (i), count })
+        begin (id);
+    setParam (curveHzParam (i), juce::jlimit (kCurveMinHz, kCurveMaxHz, std::round (curveHzForX (at.x - off))));
+    setParam (curveStParam (i), juce::jlimit (-12.0f, 12.0f, std::round (shiftForY (at.y) * 10.0f) / 10.0f));
+    setParam (count, static_cast<float> (c.n + 1));
+    for (P id : { curveHzParam (i), curveStParam (i), count })
+        end (id);
+}
+
+void SpectrumView::removeCurvePoint (int i)
+{
+    using vcab::shift::P;
+    const int n = vcab::shift::kCurvePoints;
+    const bool formant = i >= n;
+    const auto c = formant ? settings.formantCurve : settings.pitchCurve;
+    if (c.n <= vcab::shift::kCurveMinPoints)
+        return;
+    const int base = formant ? n : 0;
+    // 後ろの点を 1 つずつ前へ詰め、空いた最後の枠は量を 0 に戻す
+    for (int k = i - base; k < c.n; ++k)
+    {
+        const auto ks = static_cast<size_t> (k);
+        const bool last = k == c.n - 1;
+        begin (curveHzParam (base + k));
+        begin (curveStParam (base + k));
+        setParam (curveHzParam (base + k), last ? vcab::shift::kCurveDefaultHz[ks] : c.hz[ks + 1]);
+        setParam (curveStParam (base + k), last ? 0.0f : c.st[ks + 1]);
+        end (curveHzParam (base + k));
+        end (curveStParam (base + k));
+    }
+    const P count = formant ? P::vfCount : P::vpCount;
+    begin (count);
+    setParam (count, static_cast<float> (c.n - 1));
+    end (count);
+}
+
+void SpectrumView::addCurvePointNear (juce::Point<float> at)
+{
+    // 線が近いほうの曲線に足す（そちらが 4 つで埋まっていれば、もう片方に）
+    const float hz = curveHzForX (at.x);
+    const float dp = std::abs (yForShift (juce::jlimit (-kShiftRange, kShiftRange, settings.pitchCurve.at (hz))) - at.y);
+    const float df = std::abs (yForShift (juce::jlimit (-kShiftRange, kShiftRange, settings.formantCurve.at (hz))) - at.y);
+    bool formant = df < dp;
+    if ((formant ? settings.formantCurve : settings.pitchCurve).n >= vcab::shift::kCurvePoints)
+        formant = ! formant;
+    addCurvePoint (formant, at);
+}
+
+juce::Point<float> SpectrumView::curvePointPos (int i) const
+{
+    const float off = i >= vcab::shift::kCurvePoints ? kUnvoicedOffset : 0.0f;
+    return { xForCurveHz (curvePointHz (i)) + off, yForShift (juce::jlimit (-kShiftRange, kShiftRange, curvePointSt (i))) };
+}
+
+int SpectrumView::hitCurvePoint (juce::Point<float> p) const
+{
+    int best = -1;
+    float bestD = kHitRadius;
+    for (int i = 0; i < 2 * vcab::shift::kCurvePoints; ++i)
+    {
+        if (! curvePointUsed (i))
+            continue;
+        const float d = curvePointPos (i).getDistanceFrom (p);
+        if (d <= bestD)
+        {
+            bestD = d;
+            best = i;
+        }
+    }
+    return best;
+}
+
+void SpectrumView::paintCurves (juce::Graphics& g)
+{
+    g.fillAll (kGraph);
+    const auto a = plotArea();
+    g.setFont (juce::FontOptions (kFont - 3.0f));
+    const juce::Colour pitchColour = kOutputColour, formantColour = kWarpColour;
+
+    // 目盛り: 入力の声の高さ
+    for (float f : { 50.0f, 100.0f, 150.0f, 200.0f, 300.0f, 400.0f, 600.0f, 800.0f })
+    {
+        const float x = xForCurveHz (f);
+        g.setColour (kGrid);
+        g.drawVerticalLine (juce::roundToInt (x), a.getY(), a.getBottom());
+        g.setColour (kDim);
+        g.drawText (juce::String (f, 0), juce::Rectangle<float> (x - 30.0f, a.getBottom() + 3.0f, 60.0f, 18.0f), juce::Justification::centred);
+    }
+    // 目盛り: 半音（左右とも）
+    for (float st = -kShiftRange; st <= kShiftRange; st += 3.0f)
+    {
+        const float y = yForShift (st);
+        g.setColour (kText.withAlpha (st == 0.0f ? 0.35f : 0.1f));
+        g.drawHorizontalLine (juce::roundToInt (y), a.getX(), a.getRight());
+        g.setColour (kDim);
+        const auto label = (st > 0 ? "+" : "") + juce::String (st, 0);
+        g.drawText (label, juce::Rectangle<float> (0.0f, y - 9.0f, a.getX() - 6.0f, 18.0f), juce::Justification::centredRight);
+        g.drawText (label, juce::Rectangle<float> (a.getRight() + 6.0f, y - 9.0f, 46.0f, 18.0f), juce::Justification::centredLeft);
+    }
+    g.setColour (kDim);
+    g.drawText (utf8 ("半音"), juce::Rectangle<float> (0.0f, 4.0f, a.getX() - 6.0f, 20.0f), juce::Justification::centredRight);
+    g.drawText ("Hz", juce::Rectangle<float> (a.getRight() + 6.0f, a.getBottom() + 3.0f, 46.0f, 18.0f), juce::Justification::centredLeft);
+
+    // 凡例
+    {
+        float x = a.getX() + 4.0f;
+        auto legend = [&] (juce::Colour c, const char* text)
+        {
+            g.setColour (c);
+            g.fillRect (x, 13.0f, 16.0f, 3.0f);
+            g.setColour (kText);
+            const auto s = utf8 (text);
+            const float w = juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), s) + 4.0f;
+            g.drawText (s, juce::Rectangle<float> (x + 20.0f, 4.0f, w, 20.0f), juce::Justification::centredLeft);
+            x += 26.0f + w;
+        };
+        legend (pitchColour, "ピッチに足す量");
+        legend (formantColour, "有声フォルマントに足す量");
+    }
+
+    const auto& st = proc.status();
+    const float f0 = st.f0.load();
+    const float nowPitch = st.curvePitch.load(), nowFormant = st.curveFormant.load();
+    // いまの値（グラフの中の右上）
+    {
+        auto sgn = [] (float v)
+        {
+            if (std::abs (v) < 0.05f)
+                v = 0.0f; // -0.0 と出さない
+            return (v >= 0.0f ? "+" : "") + juce::String (v, 1);
+        };
+        juce::String text = utf8 ("入力 ");
+        text << (f0 > 0.0f ? juce::String (juce::roundToInt (f0)) + " Hz" : utf8 ("（無声）"));
+        text << utf8 ("　ピッチ ") << sgn (nowPitch) << utf8 ("　フォルマント ") << sgn (nowFormant);
+        const float w = juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), text) + 12.0f;
+        const auto box = juce::Rectangle<float> (a.getRight() - w - 4.0f, a.getY() + 4.0f, w, 20.0f);
+        g.setColour (kGraph.withAlpha (0.8f));
+        g.fillRect (box);
+        g.setColour (kText);
+        g.drawText (text, box, juce::Justification::centred);
+    }
+
+    g.saveState();
+    g.reduceClipRegion (a.toNearestInt());
+    // 声の高さを探す範囲
+    {
+        const float x0 = xForCurveHz (settings.pitchMin), x1 = xForCurveHz (settings.pitchMax);
+        g.setColour (kInputColour.withAlpha (0.08f));
+        g.fillRect (juce::Rectangle<float> (x0, a.getY(), x1 - x0, a.getHeight()));
+        g.setColour (kInputColour.withAlpha (0.3f));
+        g.drawVerticalLine (juce::roundToInt (x0), a.getY(), a.getBottom());
+        g.drawVerticalLine (juce::roundToInt (x1), a.getY(), a.getBottom());
+    }
+    // 曲線（フォルマントを先に、ピッチを手前に）
+    auto curvePath = [&] (const vcab::shift::Curve& c)
+    {
+        juce::Path path;
+        for (float x = a.getX(); x <= a.getRight(); x += 2.0f)
+        {
+            const float y = yForShift (juce::jlimit (-kShiftRange, kShiftRange, c.at (curveHzForX (x))));
+            if (x == a.getX())
+                path.startNewSubPath (x, y);
+            else
+                path.lineTo (x, y);
+        }
+        return path;
+    };
+    g.setColour (formantColour);
+    g.strokePath (curvePath (settings.formantCurve), juce::PathStrokeType (1.8f));
+    g.setColour (pitchColour);
+    g.strokePath (curvePath (settings.pitchCurve), juce::PathStrokeType (2.2f));
+    // いまの入力の高さ（青の点線）と、いま足している量（白い輪）
+    if (f0 > 0.0f)
+    {
+        const float x = xForCurveHz (juce::jlimit (kCurveMinHz, kCurveMaxHz, f0));
+        juce::Path line;
+        line.startNewSubPath (x, a.getY());
+        line.lineTo (x, a.getBottom());
+        juce::Path dashed;
+        const float dash[] = { 4.0f, 4.0f };
+        juce::PathStrokeType (1.2f).createDashedStroke (dashed, line, dash, 2);
+        g.setColour (kInputColour.withAlpha (0.7f));
+        g.fillPath (dashed);
+        g.setColour (kText);
+        for (float v : { nowPitch, nowFormant })
+            g.drawEllipse (juce::Rectangle<float> (9.0f, 9.0f).withCentre ({ x, yForShift (juce::jlimit (-kShiftRange, kShiftRange, v)) }), 1.6f);
+    }
+    g.restoreState();
+
+    // 点（フォルマントのひし形を先に、ピッチの丸を手前に）。乗っている点には値を出す
+    const int n = vcab::shift::kCurvePoints;
+    for (int i = 2 * n - 1; i >= 0; --i)
+    {
+        if (! curvePointUsed (i))
+            continue;
+        const bool formant = i >= n;
+        const float r = (i == hoverPoint || i == dragPoint) ? kPointRadius + 2.0f : kPointRadius;
+        const auto c = juce::Rectangle<float> (r * 2.0f, r * 2.0f).withCentre (curvePointPos (i));
+        juce::Path shape;
+        if (! formant)
+            shape.addEllipse (c);
+        else
+        {
+            shape.startNewSubPath (c.getCentreX(), c.getY());
+            shape.lineTo (c.getRight(), c.getCentreY());
+            shape.lineTo (c.getCentreX(), c.getBottom());
+            shape.lineTo (c.getX(), c.getCentreY());
+            shape.closeSubPath();
+        }
+        g.setColour (formant ? formantColour : pitchColour);
+        g.fillPath (shape);
+    }
+    const int shown = dragPoint >= 0 ? dragPoint : hoverPoint;
+    if (shown >= 0 && shown < 2 * n)
+    {
+        const float v = curvePointSt (shown);
+        const auto text = (shown >= n ? utf8 ("フォルマント ") : utf8 ("ピッチ ")) + juce::String (juce::roundToInt (curvePointHz (shown))) + "Hz "
+                          + (v >= 0.0f ? "+" : "") + juce::String (v, 1);
+        const float w = juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), text) + 8.0f;
+        const auto p = curvePointPos (shown);
+        auto box = juce::Rectangle<float> (p.x - w * 0.5f, p.y - 32.0f, w, 18.0f);
+        if (box.getY() < a.getY())
+            box.setY (p.y + 14.0f);
+        box = box.constrainedWithin (a);
+        g.setColour (kGraph.withAlpha (0.85f));
+        g.fillRect (box);
+        g.setColour (kText);
+        g.drawText (text, box, juce::Justification::centred);
+    }
 }

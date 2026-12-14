@@ -136,6 +136,8 @@ void Engine::configure()
     nextFrameAt = hop;
     levelPeak = -120.0f;
     rawPeak = -120.0f;
+    curvePitch = 0.0f;
+    curveFormant = 0.0f;
     repair.reset();
     markCount = 0;
     markCursor = 0;
@@ -159,9 +161,18 @@ void Engine::configure()
 void Engine::updateEqTargets (const Frame& f)
 {
     const auto anchors = eqAnchors (settings, f.fm.f);
-    const auto cv = eqFormantCentres (settings, anchors, 0);
+    // 有声の位置には、高さに応じた可変（4.2）で有声フォルマントが動いている分も入れる（動いていないときは写さない）
+    std::array<float, 4> cv;
+    if (f.formantShift != 0.0f)
+    {
+        Settings s = settings;
+        s.formant = formantWithCurve (f);
+        cv = eqFormantCentres (s, anchors, 0);
+    }
+    else
+        cv = eqFormantCentres (settings, anchors, 0);
     const auto cu = eqFormantCentres (settings, anchors, 1);
-    const float f0 = f.voiced && f.period > 0.0f ? static_cast<float> (fs / f.period * std::exp2 (settings.pitch / 12.0)) : 0.0f;
+    const float f0 = f.voiced && f.period > 0.0f ? static_cast<float> (fs / f.period * std::exp2 (pitchWithCurve (f) / 12.0)) : 0.0f;
     eqVoiced.setTarget (0, f0, settings.eq[0]);
     for (int k = 0; k < 4; ++k)
     {
@@ -349,6 +360,27 @@ void Engine::finalizeFrame (const PitchResult& rawPitch)
         tracker.analyze (scratch.data(), false, anchors, f.fm);
     f.voiced = pitch.voiced;
     f.period = pitch.voiced ? static_cast<float> (fs / pitch.f0) : 0.0f;
+    // 高さに応じた可変（4.2）: 曲線の値（高さが取れないときは 0 = つまみのとおり）へ、時定数でならして近づける。
+    // フレームは決まった順に来るので、ブロックの大きさによらない
+    {
+        const auto follow = [this] (float& cur, float target, float ms)
+        {
+            if (ms <= 0.0f)
+                cur = target;
+            else
+                cur += (1.0f - std::exp (-static_cast<float> (hop / (ms * 0.001 * fs)))) * (target - cur);
+            // 十分近づいたら、ちょうどの値にする（曲線が 0 のときに、前とまったく同じ音に戻るように）
+            if (std::abs (target - cur) < 1.0e-4f)
+                cur = target;
+        };
+        const float hz = pitch.voiced ? pitch.f0 : 0.0f;
+        follow (curvePitch, settings.pitchCurve.at (hz), settings.pitchCurveTime);
+        follow (curveFormant, settings.formantCurve.at (hz), settings.formantCurveTime);
+        f.pitchShift = curvePitch;
+        f.formantShift = curveFormant;
+        stat.curvePitch.store (curvePitch);
+        stat.curveFormant.store (curveFormant);
+    }
     stat.voicing[static_cast<size_t> (frameCount % EngineStatus::kVoicingHistory)].store (pitch.voiced);
     ++frameCount;
     stat.voicingCount.store (frameCount);
@@ -548,7 +580,7 @@ float Engine::ratioFor (const Frame& f, int stream)
     // 無声の流れは、無声フォルマント・無声の差・無声F4以降を使う（目印の位置は有声と同じ）
     auto& w = warps[static_cast<size_t> (stream)];
     const bool v = stream == 0;
-    const float formant = v ? settings.formant : settings.unvoicedFormant;
+    const float formant = v ? formantWithCurve (f) : settings.unvoicedFormant;
     const auto& delta = v ? settings.delta : settings.unvoicedDelta;
     const AboveF4 above = v ? settings.aboveF4 : settings.unvoicedAboveF4;
     const auto& anchors = settings.warpMode == WarpMode::formants ? f.fm.f : settings.anchor;
@@ -569,6 +601,7 @@ Engine::VoicedShape Engine::voicedShape (const Mark& m, const Frame& f)
     // 倍率 ≥ 1 なら元の断片は 2 周期で、伸縮後は 2 周期 / 倍率。倍率 < 1 なら伸縮後を 2 周期にそろえる（元は 2 周期 × 倍率）
     VoicedShape s;
     s.ratio = ratioFor (f, 0);
+    s.pitchRatio = std::exp2 (static_cast<double> (pitchWithCurve (f)) / 12.0);
     s.halfOut = std::max (2, static_cast<int> (std::lround (s.ratio >= 1.0f ? m.period / s.ratio : m.period)));
     s.halfIn = static_cast<float> (s.halfOut) * s.ratio;
     s.lifter = std::min (static_cast<int> (std::lround (m.period * 0.5f)), lifterMax);
@@ -628,7 +661,7 @@ void Engine::writeGrain (std::vector<float>& acc, double centreOut, int halfOut,
     }
 }
 
-bool Engine::startVoicedRun (int64_t o, double p)
+bool Engine::startVoicedRun (int64_t o)
 {
     // 声の出だし: 有声と無声のつなぎは、フレームが有声になった時刻から始まるが、前は最初の有声の断片を出力の直前に、
     // 先へ進んでいた出力の印の時刻に置いていたので、つなぎの間に有声の流れが空になっていた（録音した声で、つなぎの始まりから
@@ -665,7 +698,7 @@ bool Engine::startVoicedRun (int64_t o, double p)
     const int64_t look = std::max (1, hop / 2);
     while (onset - look >= limit && frameAt (static_cast<double> (onset - look), m.ready).voiced)
         onset -= look;
-    const double step = m.period / p;
+    const double step = m.period / shape.pitchRatio;
     for (int k = 1; k < 64; ++k)
     {
         const double c = first - k * step;
@@ -691,8 +724,6 @@ bool Engine::startVoicedRun (int64_t o, double p)
 
 void Engine::synthesize (int64_t o, int64_t e)
 {
-    const double p = std::exp2 (settings.pitch / 12.0);
-
     // 有声の流れ: 出力の印 nextVoiced に、その時刻より前の一番新しい元の印の断片を置く。
     // 使う印とフレームは、入力が「nextVoiced − 探索下限の周期 ＋ 遅延」まで届いた時点で決まっていたものに限る
     // （断片を作るのはそれより後なので、どのブロックの大きさでも同じものを使える）。
@@ -711,7 +742,7 @@ void Engine::synthesize (int64_t o, int64_t e)
     };
     for (int guard = 0; guard < 8192 && markCount > 0; ++guard)
     {
-        if (! voicedRun && startVoicedRun (o, p))
+        if (! voicedRun && startVoicedRun (o))
             continue;
         const int64_t avail = static_cast<int64_t> (std::floor (nextVoiced)) - tMax + latency;
         markCursor = std::max (markCursor, markCount - kMarkRing + 1);
@@ -748,7 +779,7 @@ void Engine::synthesize (int64_t o, int64_t e)
                 writeGrain (accVoiced, nextVoiced, shape.halfOut, o);
                 if (grainLog != nullptr)
                     grainLog->push_back ({ nextVoiced, static_cast<double> (vm.t), vm.period, 1.0 });
-                nextVoiced += vm.period / p;
+                nextVoiced += vm.period / shape.pitchRatio;
                 continue;
             }
         }
@@ -769,7 +800,7 @@ void Engine::synthesize (int64_t o, int64_t e)
         writeGrain (accVoiced, nextVoiced, shape.halfOut, o);
         if (grainLog != nullptr)
             grainLog->push_back ({ nextVoiced, static_cast<double> (m.t), m.period, 0.0 });
-        nextVoiced += m.period / p;
+        nextVoiced += m.period / shape.pitchRatio;
         tailMark = m;
     }
 

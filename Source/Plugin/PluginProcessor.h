@@ -86,8 +86,10 @@ public:
     // EXE 版だけ、外枠が入れる。音声の設定画面を開く（VST3 では空のまま）
     std::function<void()> openAudioSettings;
 
-    // グラフに出している点（false: フォルマント、true: EQ）。画面を閉じて開き直しても保つ（保存はしない）
+    // グラフの表示（false: 追従、true: EQ）。画面を閉じて開き直しても保つ（保存はしない）
     bool eqView = false;
+    // グラフを「可変」（高さに応じた可変の曲線。4.2）にしているか。true のときは eqView より優先する
+    bool curveView = false;
 
 private:
     juce::AudioProcessorValueTreeState apvts;

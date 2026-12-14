@@ -4,6 +4,7 @@
 // --tooltip x,y: 画面の中の (x, y) にマウスを乗せたときのツールチップも描き込む（出る位置の確かめ用）
 // --scale n: n 倍の解像度で描く（紹介画像用。初期値 1）
 // --eq: グラフを EQ の表示にして撮る
+// --curve: グラフを「可変」（高さに応じた可変の曲線。4.2）の表示にして撮る
 //
 // 紹介動画用（出力.png の代わりに --frames を付けると、出力.png の所はフォルダとして扱う）:
 //   vcabsh_shot 入力.wav 出力フォルダ --frames [キー=値 ...] [--event 秒:キー=値 ...] [--click 秒:ボタンの文字 ...] [--scale n]
@@ -233,6 +234,11 @@ static int run (int argc, char** argv)
         if (a == "--eq")
         {
             processor->eqView = true;
+            continue;
+        }
+        if (a == "--curve")
+        {
+            processor->curveView = true;
             continue;
         }
         if (a == "--frames")
