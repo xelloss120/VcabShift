@@ -25,6 +25,8 @@ SEG = 0.7  # 1 母音の長さ（0.6 秒の声と 0.1 秒の無音）
 CASES = {
     'through_yin': 'pitch=0 formant=0 unvoiced_formant=0',
     'default': '',
+    'zero': 'latency_mode=1',  # 遅延 0 のモード（2.1）
+    'zero_formants': 'latency_mode=1 f2_delta=3 f3_delta=-3 uf3_delta=-3',
     'default_uv3': 'unvoiced_formant=3',  # 無声フォルマントの前の初期値（2026-11-17 に +6 にした）
     'eq': 'eq_f0=6 eq_f2=-4 eq_f4=3 eq_uf3=5 eq_uf1=-3',  # 声に追従する EQ（有声と無声）
     'bands': 'warp_mode=2 f1_delta=-3 f2_delta=4 f4_delta=2 above_f4=2',

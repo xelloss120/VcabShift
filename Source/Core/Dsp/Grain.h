@@ -2,6 +2,7 @@
 #pragma once
 
 #include "Fft.h"
+#include "SincTable.h"
 #include "WarpMap.h"
 
 #include <array>
@@ -26,6 +27,10 @@ public:
     void make (const float* seg, int centre, float halfIn, int halfOut, float ratio,
                const WarpMap* warp, int lifter, float* out, int64_t key, int stream, bool powerWindow);
 
+    // 遅延 0 のモード用: make の補正と同じ大きさの特性を、断片ではなく流れにかける最小位相の FIR（taps 個）で作る
+    void makeCorrectionFir (const float* seg, int centre, float halfIn, float ratio, const WarpMap& warp, int lifter,
+                            int64_t key, int stream, float* fir, int taps);
+
     // 使い回している包絡と、ならした包絡を捨てる（音の時刻を数え直すとき）
     void forgetEnvelope()
     {
@@ -39,7 +44,7 @@ private:
 
     double fs = 48000.0;
     Fft fft;
-    std::vector<float> kernel;            // 窓をかけた sinc（0〜kZeroCrossings、kTableRes 刻み）
+    SincTable<kZeroCrossings, kTableRes> kernel;
     std::vector<float> windowed;
     std::vector<Fft::Complex> spec, spec2;
     std::vector<float> envelope;          // 包絡（自然対数。FFT の区画ごと）
@@ -72,9 +77,11 @@ private:
     };
     std::array<InverseTable, 2> inverseTables;
 
-    float kernelAt (float x) const;
     float gridPos (float f) const;
     float envAtPos (const EnvState& st, float pos) const;
+    float correctionAt (const EnvState& st, const InverseTable& inv, int b) const;
+    const EnvState& updateEnvelope (const float* w, int n, int lifter, int64_t key, int stream);
+    const InverseTable& updateTables (const WarpMap& warp, int stream, int mo, float ratio);
     void computeEnvelope (const float* w, int n, int lifter, int& m);
 };
 

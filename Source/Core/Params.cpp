@@ -85,7 +85,8 @@ std::vector<ParamInfo> makeTable()
         { P::eqUf4, "eq_uf4", "無声 EQ F4", T::real, -12.0f, 12.0f, 0.0f, 0.1f, 0.0f, "dB", {},
           "無声音で、動かした後の F4 の所を、持ち上げる（下げる）量（幅 1 オクターブ）。" },
         { P::pitchMin, "pitch_min", "探索下限", T::real, 40.0f, 200.0f, 80.0f, 1.0f, 0.0f, "Hz", {},
-          "声の高さを探す範囲の下限。遅延はこの値で決まります（周期の 2 倍 ＋ 10ms。80Hz で 35ms）。声の低さに合わせて、なるべく高くすると遅延が減ります。" },
+          "声の高さを探す範囲の下限。遅延はこの値で決まります（周期の 2 倍 ＋ 10ms。80Hz で 35ms）。声の低さに合わせて、なるべく高くすると遅延が減ります。\n"
+          "遅延モードが 0ms のときは、高くするほど、声の出だしで元の高さが残る時間が短くなります。" },
         { P::pitchMax, "pitch_max", "探索上限", T::real, 150.0f, 1000.0f, 600.0f, 1.0f, 0.0f, "Hz", {},
           "声の高さを探す範囲の上限。遅延には関係しません。笑い声や叫び声で高くなる分まで入るよう、広めにしておくのがおすすめです。" },
         { P::inputChannel, "input_channel", "入力チャンネル", T::choice, 0.0f, 3.0f, 0.0f, 1.0f, 0.0f, "",
@@ -134,6 +135,12 @@ std::vector<ParamInfo> makeTable()
         t.push_back ({ P::vfCount, "vf_count", "可変フォルマントの点の数", T::real, 2.0f, 4.0f, 2.0f, 1.0f, 0.0f, "", {},
                       "可変フォルマントの曲線で使う点の数（2〜4）。グラフの「可変」で、何もないところを右クリックして足し、点を右クリックして消します。" });
     }
+    t.push_back ({ P::latencyMode, "latency_mode", "遅延モード", T::choice, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, "",
+                  { "遅延 標準", "遅延 0ms" },
+                  "標準: 先の音を少し待ってから変換します（探索下限 80Hz で 35ms 遅れます）。声の出だしまできれいに変わります。\n"
+                  "0ms: 先読みをせずに変換します（ホストに報告する遅延は 0ms）。自分の声の返りが楽になりますが、声の出だしの約 20ms は、元の声の高さが残ります。\n"
+                  "0ms でも、フォルマントを動かす処理により、音は初期値で約 2〜4ms 遅れます。オーディオ機器の遅延は別にかかります。\n"
+                  "切り替えると、音が一瞬途切れます。" });
 
     // 表の並びと P の並びがそろっていることを確かめる（書き漏れ、並べ違いの防止）
     assert (static_cast<int> (t.size()) == kNumParams);
@@ -152,7 +159,8 @@ std::vector<ParamInfo> makeTable()
             && a.eq == b.eq && a.unvoicedEq == b.unvoicedEq
             && a.pitchMin == b.pitchMin && a.pitchMax == b.pitchMax && a.inputChannel == b.inputChannel
             && a.pitchCurve == b.pitchCurve && a.formantCurve == b.formantCurve
-            && a.pitchCurveTime == b.pitchCurveTime && a.formantCurveTime == b.formantCurveTime);
+            && a.pitchCurveTime == b.pitchCurveTime && a.formantCurveTime == b.formantCurveTime
+            && a.latencyMode == b.latencyMode);
     (void) a;
     (void) b;
     return t;
@@ -222,6 +230,7 @@ Settings Settings::fromValues (const std::array<float, kNumParams>& v)
     s.formantCurve.n = std::clamp (getInt (P::vfCount), kCurveMinPoints, kCurvePoints);
     s.pitchCurveTime = get (P::vpTime);
     s.formantCurveTime = get (P::vfTime);
+    s.latencyMode = static_cast<LatencyMode> (std::clamp (getInt (P::latencyMode), 0, 1));
     return s;
 }
 

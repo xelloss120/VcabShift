@@ -28,8 +28,8 @@ public:
     // τ の確率を τ/2 の谷へ移す（倍の周期に取り違えないように。本来の pYIN にはない）。margin が 0 以下なら使わない
     void setFirstPeriod (float margin, float limit) { firstMargin = margin; firstLimit = limit; }
 
-    // 探す範囲を変える（それまでの記憶も消える）
-    void configure (float fmin, float fmax);
+    // 探す範囲と先読みのフレームの数（prepare に渡した数まで）を変える（それまでの記憶も消える）
+    void configure (float fmin, float fmax, int lookahead);
 
     // 1 フレームの窓の長さ（標本数）。窓の最後が、今のいちばん新しい標本
     int windowLength() const { return 2 * tauMax + 2; }
@@ -54,7 +54,7 @@ private:
     };
 
     float fs = 16000.0f;
-    int lag = 2;
+    int lag = 2, maxLag = 2;
     float octaveJump = 0.001f;
     float firstMargin = 0.0f, firstLimit = 0.0f;
     int tauMin = 0, tauMax = 0;

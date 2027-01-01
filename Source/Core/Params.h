@@ -31,6 +31,7 @@ enum class P : int
     vfSt1, vfSt2, vfSt3, vfSt4,
     vpTime, vfTime,
     vpCount, vfCount, // 使う点の数（先頭からこの数だけ使う）
+    latencyMode,      // 遅延のモード（2.1）
     count
 };
 
@@ -58,6 +59,8 @@ enum class WarpMode : int { uniform, formants, bands };
 enum class AboveF4 : int { followF4, followUniform, original };
 // 入力チャンネル
 enum class InputChannel : int { automatic, ch1, ch2, average };
+// 遅延のモード（2.1）: 標準（下限の周期 × 2 ＋ 先読み）/ 遅延 0（少し前の高さで、届いた音だけから作る）
+enum class LatencyMode : int { standard, zero };
 
 const std::vector<ParamInfo>& paramTable();
 const ParamInfo& paramInfo (P id);
@@ -112,6 +115,7 @@ struct Settings
     // 高さに応じた可変（4.2）。高さが取れないフレームでは 0（つまみのとおり）へ向かう。どれも時定数（ms）でならす
     Curve pitchCurve, formantCurve;
     float pitchCurveTime = 30.0f, formantCurveTime = 30.0f;
+    LatencyMode latencyMode = LatencyMode::standard;
 
     static Settings fromValues (const std::array<float, kNumParams>& v);
 };

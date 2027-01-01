@@ -13,6 +13,7 @@ namespace
 constexpr double kHopSeconds = 0.005;
 constexpr double kUnvoicedSeconds = 0.005;
 constexpr double kFadeSeconds = 0.010;      // 有声と無声のつなぎ、チャンネルの切り替え
+constexpr double kLowFadeSeconds = 0.005;   // 遅延 0 のモードの、有声と無声のつなぎ（10ms だと、出だしで元の高さが残る時間が延びる）
 constexpr double kLifterSeconds = 0.0025;   // 有声の補正の包絡（周期の半分と短いほう）
 constexpr double kLifterUnvoicedSeconds = 0.0012;
 constexpr double kLowestPitch = 40.0, kHighestPitch = 1000.0;
@@ -25,7 +26,6 @@ constexpr float kCueQuietDb = 40.0f, kCueQuietSlope = 0.1f;    // 最近の一�
 constexpr float kCueRiseNone = 1.0f, kCueRiseFull = 5.0f;      // 有声に寄せる分は、音量が 2 フレーム前から上がっているときだけ（1dB で 0、5dB で全部）
 constexpr double kChannelSwitchSeconds = 2.0;
 constexpr float kChannelSwitchRatio = 3.98f; // 6dB（パワー）
-constexpr float kSilentGrainPeak = 1.0e-6f; // これより小さい断片は無音として作らない（-120dBFS）
 } // namespace
 
 void Engine::prepare (double sampleRate, int maxBlockSize)
@@ -63,8 +63,8 @@ void Engine::prepare (double sampleRate, int maxBlockSize)
     dRing.assign (static_cast<size_t> (dr), 0.0f);
     dMask = dr - 1;
 
-    lag = std::clamp (tuning.pitchLookahead, 0, kPendingRing - 1);
-    detector.prepare (static_cast<float> (fsd), static_cast<float> (kLowestPitch), static_cast<float> (kHighestPitch), lag, tuning.octaveJump);
+    detector.prepare (static_cast<float> (fsd), static_cast<float> (kLowestPitch), static_cast<float> (kHighestPitch),
+                      standardLookahead(), tuning.octaveJump);
     detector.setFirstPeriod (tuning.firstMargin, tuning.firstLimit);
     hop = static_cast<int> (std::lround (kHopSeconds * fs));
     tracker.prepare (static_cast<float> (fsd), static_cast<float> (hop / fs));
@@ -93,6 +93,7 @@ void Engine::prepare (double sampleRate, int maxBlockSize)
     mono.assign (static_cast<size_t> (std::max (1, maxBlockSize)), 0.0f);
     eqVoiced.prepare (fs, 5, { kEqBandwidthF0, kEqBandwidthFormant, kEqBandwidthFormant, kEqBandwidthFormant, kEqBandwidthFormant }, kEqShelfVoiced);
     eqUnvoiced.prepare (fs, 4, { kEqBandwidthFormant, kEqBandwidthFormant, kEqBandwidthFormant, kEqBandwidthFormant, kEqBandwidthFormant }, kEqShelfUnvoiced);
+    prepareLowLatency();
 
     configured = false;
     configure();
@@ -102,7 +103,8 @@ void Engine::setSettings (const Settings& s)
 {
     const bool structural = ! configured
                             || s.pitchMin != settings.pitchMin
-                            || s.pitchMax != settings.pitchMax;
+                            || s.pitchMax != settings.pitchMax
+                            || s.latencyMode != settings.latencyMode;
     settings = s;
     if (structural)
         configure();
@@ -111,12 +113,13 @@ void Engine::setSettings (const Settings& s)
 void Engine::configure()
 {
     tMax = static_cast<int> (std::ceil (fs / settings.pitchMin));
-    latency = 2 * tMax + lag * hop;
+    lag = zeroLatency() ? 0 : standardLookahead();
+    latency = zeroLatency() ? 0 : 2 * tMax + lag * hop;
     // 無声の断片: 伸縮後 ±U、元は ±U × 倍率（最大 4）。U (1 + 4) が遅延 2 × tMax に収まるようにする
     unvoicedStep = std::max (8, std::min (static_cast<int> (std::lround (kUnvoicedSeconds * fs)), static_cast<int> (0.4 * tMax)));
-    fadeSamples = std::max (1, static_cast<int> (std::ceil (kFadeSeconds * fs)));
+    fadeSamples = std::max (1, static_cast<int> (std::ceil ((zeroLatency() ? kLowFadeSeconds : kFadeSeconds) * fs)));
 
-    detector.configure (settings.pitchMin, settings.pitchMax);
+    detector.configure (settings.pitchMin, settings.pitchMax, lag);
     {
         const int wp = detector.windowLength();
         cueSize = Fft::nextPow2 (wp);
@@ -154,6 +157,7 @@ void Engine::configure()
     grain.forgetEnvelope();
     eqVoiced.reset();
     eqUnvoiced.reset();
+    resetLowLatency();
     configured = true;
 }
 
@@ -172,7 +176,7 @@ void Engine::updateEqTargets (const Frame& f)
     else
         cv = eqFormantCentres (settings, anchors, 0);
     const auto cu = eqFormantCentres (settings, anchors, 1);
-    const float f0 = f.voiced && f.period > 0.0f ? static_cast<float> (fs / f.period * std::exp2 (pitchWithCurve (f) / 12.0)) : 0.0f;
+    const float f0 = f.voiced && f.period > 0.0f ? static_cast<float> (fs / f.period * pitchRatioFor (f)) : 0.0f;
     eqVoiced.setTarget (0, f0, settings.eq[0]);
     for (int k = 0; k < 4; ++k)
     {
@@ -482,37 +486,43 @@ bool Engine::nextVoicedMark (const Mark& last, float period, int64_t& t, int64_t
     const int64_t hi = last.t + static_cast<int64_t> (std::ceil (1.2 * period));
     if (hi + lw / 2 >= inPos)
         return false;
-    const int64_t base = last.t - lw / 2;
-    const int64_t span = hi + lw / 2 - base + 1;
-    if (span > static_cast<int64_t> (corr.size()))
+    int shift = 0;
+    if (! bestLag (last.t - lw / 2, lw, static_cast<int> (lo - last.t), static_cast<int> (hi - last.t), shift, score))
         return false;
-    for (int64_t i = 0; i < span; ++i)
+    t = last.t + shift;
+    readyAt = hi + lw / 2 + 1;
+    return true;
+}
+
+// base から length 標本の波形と一番よく重なる（正規化した相互相関）ずれを、lagLo〜lagHi の中で探す。
+// base + lagHi + length − 1 まで届いていること。範囲が長すぎて比べられなければ false
+bool Engine::bestLag (int64_t base, int length, int lagLo, int lagHi, int& shift, double& score)
+{
+    const int span = lagHi + length;
+    if (span > static_cast<int> (corr.size()))
+        return false;
+    for (int i = 0; i < span; ++i)
         corr[static_cast<size_t> (i)] = x (base + i);
     double refE = 0.0;
-    for (int i = 0; i < lw; ++i)
+    for (int i = 0; i < length; ++i)
         refE += static_cast<double> (corr[static_cast<size_t> (i)]) * corr[static_cast<size_t> (i)];
-    int64_t best = last.t + static_cast<int64_t> (std::lround (period));
-    double bestScore = -2.0;
-    for (int64_t c = lo; c <= hi; ++c)
+    score = -2.0;
+    for (int d = lagLo; d <= lagHi; ++d)
     {
-        const int64_t off = c - lw / 2 - base;
         double num = 0.0, e = 0.0;
-        for (int i = 0; i < lw; ++i)
+        for (int i = 0; i < length; ++i)
         {
-            const double v = corr[static_cast<size_t> (off + i)];
+            const double v = corr[static_cast<size_t> (d + i)];
             num += corr[static_cast<size_t> (i)] * v;
             e += v * v;
         }
         const double s = num / std::sqrt (refE * e + 1.0e-30);
-        if (s > bestScore)
+        if (s > score)
         {
-            bestScore = s;
-            best = c;
+            score = s;
+            shift = d;
         }
     }
-    t = best;
-    score = bestScore;
-    readyAt = hi + lw / 2 + 1;
     return true;
 }
 
@@ -601,10 +611,10 @@ Engine::VoicedShape Engine::voicedShape (const Mark& m, const Frame& f)
     // 倍率 ≥ 1 なら元の断片は 2 周期で、伸縮後は 2 周期 / 倍率。倍率 < 1 なら伸縮後を 2 周期にそろえる（元は 2 周期 × 倍率）
     VoicedShape s;
     s.ratio = ratioFor (f, 0);
-    s.pitchRatio = std::exp2 (static_cast<double> (pitchWithCurve (f)) / 12.0);
+    s.pitchRatio = pitchRatioFor (f);
     s.halfOut = std::max (2, static_cast<int> (std::lround (s.ratio >= 1.0f ? m.period / s.ratio : m.period)));
     s.halfIn = static_cast<float> (s.halfOut) * s.ratio;
-    s.lifter = std::min (static_cast<int> (std::lround (m.period * 0.5f)), lifterMax);
+    s.lifter = voicedLifter (m.period);
     return s;
 }
 
@@ -627,20 +637,25 @@ bool Engine::anyVoiced (int64_t from, int64_t to, int64_t availInPos) const
     return frameAt (static_cast<double> (to), availInPos).voiced;
 }
 
+bool Engine::loadSegment (int64_t centre, int half)
+{
+    float peak = 0.0f;
+    for (int j = -half; j <= half; ++j)
+    {
+        const float v = x (centre + j);
+        seg[static_cast<size_t> (half + j)] = v;
+        peak = std::max (peak, std::abs (v));
+    }
+    return peak >= kSilentGrainPeak;
+}
+
 bool Engine::makeGrain (int64_t centreIn, float halfIn, int halfOut, float ratio, const WarpMap* correction, int lifter, int stream, bool powerWindow)
 {
     const int hi = static_cast<int> (std::ceil (halfIn));
     if (centreIn + hi >= inPos || 2 * hi + 1 > static_cast<int> (seg.size()))
         return false;
-    float peak = 0.0f;
-    for (int j = -hi; j <= hi; ++j)
-    {
-        const float v = x (centreIn + j);
-        seg[static_cast<size_t> (hi + j)] = v;
-        peak = std::max (peak, std::abs (v));
-    }
-    // 無音（-120dBFS より小さい）の断片は、作らずに 0 を出す（手前のゲートが閉じている間など。伸縮や補正の FFT を省く）
-    if (peak < kSilentGrainPeak)
+    // 無音の断片は、作らずに 0 を出す（手前のゲートが閉じている間など。伸縮や補正の FFT を省く）
+    if (! loadSegment (centreIn, hi))
     {
         std::fill (grainOut.begin(), grainOut.begin() + 2 * halfOut + 1, 0.0f);
         return true;
@@ -824,19 +839,71 @@ void Engine::synthesize (int64_t o, int64_t e)
         // 伸縮するときは、重なる 2 つの断片の中身が元の音の少しずれた位置から来て別物になる。ハン窓で重ねると、つなぎ目で強さが
         // 半分に下がり、1/U の周期の強弱の揺れ（ブーン、ピロピロ）になるので、強さの合計が一定になる窓（ハン窓の平方根）にする。
         // 切り出す位置も、0〜U/2 だけ前へ、時刻から決まる乱数でずらす。伸縮しないときは、どちらもしない（そのまま元に戻るため）
-        const bool stretched = std::abs (ratio - 1.0f) > 1.0e-3f;
-        int64_t from = c;
-        if (stretched)
-        {
-            uint64_t h = static_cast<uint64_t> (c) * 0x9E3779B97F4A7C15ull;
-            h ^= h >> 29;
-            from -= static_cast<int64_t> (h % static_cast<uint64_t> (unvoicedStep / 2 + 1));
-        }
+        const bool stretched = isStretched (ratio);
+        const int64_t from = stretched ? c - unvoicedJitter (c) : c;
         if (! makeGrain (from, halfIn, unvoicedStep, ratio, correctionFor (1), lifterUnvoiced, 1, stretched))
             break;
         writeGrain (accUnvoiced, nextUnvoiced, unvoicedStep, o);
         nextUnvoiced += unvoicedStep;
     }
+}
+
+// 有声（1）か無声（0）へ、重みを 1 標本分進める
+void Engine::advanceFade (bool voiced)
+{
+    const float step = kHalfPi / static_cast<float> (fadeSamples);
+    theta = voiced ? std::min (kHalfPi, theta + step) : std::max (0.0f, theta - step);
+}
+
+// 2 つの流れに EQ をかけて、今の重みでつなぐ
+float Engine::mixStreams (float voiced, float unvoiced)
+{
+    const float v = eqVoiced.process (voiced), u = eqUnvoiced.process (unvoiced);
+    if (streamLog != nullptr)
+        streamLog->push_back ({ v, u, theta });
+    // つなぎ終わった所は、重みをちょうど 1 と 0 にする（無声の断片を作らなかった所に、前の断片の裾を混ぜない）
+    if (theta >= kHalfPi)
+        return v;
+    if (theta <= 0.0f)
+        return u;
+    return std::sin (theta) * v + std::cos (theta) * u;
+}
+
+// 標準のモード: mono の len 標本を入れ、遅延の分だけ前の出力を len 標本出す
+void Engine::processStandard (float* out, int len, float* delayedInput)
+{
+    for (int i = 0; i < len; ++i)
+        pushInput (mono[static_cast<size_t> (i)]);
+
+    placeMarks();
+    const int64_t o = outPos;
+    synthesize (o, o + len);
+
+    // 有声か無声かは、時刻に一番近いフレームで決める。フレームは hop ごとにしか変わらないので、
+    // 次のフレームとの真ん中に届くまでは求め直さない（真ん中より手前なら、一番近いフレームは同じ）
+    bool voiced = false;
+    int64_t recheckAt = o;
+    for (int i = 0; i < len; ++i)
+    {
+        const int64_t t = o + i;
+        if (t >= recheckAt)
+        {
+            const Frame& f = frameAt (static_cast<double> (t));
+            voiced = f.voiced;
+            updateEqTargets (f);
+            const int64_t j = nearestFrame (static_cast<double> (t));
+            recheckAt = std::max (t + 1, static_cast<int64_t> (std::ceil (0.5 * (frameCentre (j) + frameCentre (j + 1)))));
+        }
+        advanceFade (voiced);
+        float& v = accVoiced[static_cast<size_t> (t & accMask)];
+        float& u = accUnvoiced[static_cast<size_t> (t & accMask)];
+        out[i] = mixStreams (v, u);
+        v = 0.0f;
+        u = 0.0f;
+        if (delayedInput != nullptr)
+            delayedInput[i] = x (t);
+    }
+    outPos += len;
 }
 
 void Engine::process (const float* const* in, int numIn, float* out, int n, float* delayedInput)
@@ -848,50 +915,11 @@ void Engine::process (const float* const* in, int numIn, float* out, int n, floa
         for (int c = 0; c < std::min (numIn, 2); ++c)
             chans[c] = in[c] + done;
         selectInput (chans, std::min (numIn, 2), len, mono.data());
-        for (int i = 0; i < len; ++i)
-            pushInput (mono[static_cast<size_t> (i)]);
-
-        placeMarks();
-        const int64_t o = outPos;
-        synthesize (o, o + len);
-
-        constexpr float halfPi = static_cast<float> (kPi * 0.5);
-        const float step = halfPi / static_cast<float> (fadeSamples);
-        // 有声か無声かは、時刻に一番近いフレームで決める。フレームは hop ごとにしか変わらないので、
-        // 次のフレームとの真ん中に届くまでは求め直さない（真ん中より手前なら、一番近いフレームは同じ）
-        bool voiced = false;
-        int64_t recheckAt = o;
-        for (int i = 0; i < len; ++i)
-        {
-            const int64_t t = o + i;
-            if (t >= recheckAt)
-            {
-                const Frame& f = frameAt (static_cast<double> (t));
-                voiced = f.voiced;
-                updateEqTargets (f);
-                const int64_t j = nearestFrame (static_cast<double> (t));
-                recheckAt = std::max (t + 1, static_cast<int64_t> (std::ceil (0.5 * (frameCentre (j) + frameCentre (j + 1)))));
-            }
-            theta = voiced ? std::min (halfPi, theta + step) : std::max (0.0f, theta - step);
-            float& v = accVoiced[static_cast<size_t> (t & accMask)];
-            float& u = accUnvoiced[static_cast<size_t> (t & accMask)];
-            v = eqVoiced.process (v);
-            u = eqUnvoiced.process (u);
-            if (streamLog != nullptr)
-                streamLog->push_back ({ v, u, theta });
-            // つなぎ終わった所は、重みをちょうど 1 と 0 にする（無声の断片を作らなかった所に、前の断片の裾を混ぜない）
-            if (theta >= halfPi)
-                out[done + i] = v;
-            else if (theta <= 0.0f)
-                out[done + i] = u;
-            else
-                out[done + i] = std::sin (theta) * v + std::cos (theta) * u;
-            v = 0.0f;
-            u = 0.0f;
-            if (delayedInput != nullptr)
-                delayedInput[done + i] = x (t);
-        }
-        outPos += len;
+        float* const delayed = delayedInput != nullptr ? delayedInput + done : nullptr;
+        if (zeroLatency())
+            processLowLatency (out + done, len, delayed);
+        else
+            processStandard (out + done, len, delayed);
         done += len;
     }
 }

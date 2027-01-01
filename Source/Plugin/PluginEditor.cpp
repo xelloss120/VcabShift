@@ -5,10 +5,12 @@ using namespace editor;
 
 namespace
 {
-constexpr int kHeader = 44;      // 上の段: 名前、入力チャンネル、（右から）設定値初期化、オーディオ設定
+constexpr int kHeader = 44;      // 上の段: 名前、遅延モード、入力チャンネル、（右から）設定値初期化、オーディオ設定
 constexpr int kStripRow = 34;    // 操作の帯の 1 行
 constexpr int kButtonWidth = 120;
 constexpr int kInputComboWidth = 176; // VcabDenoise の入力チャンネルの選択欄と同じ幅
+constexpr int kTitleWidth = 100;
+constexpr int kLatencyComboWidth = 118;  // 遅延モードの選択欄（項目の文字に「遅延」が入っているので、名前の欄は出さない）
 constexpr int kLabelInset = 5;        // Label の文字の左の余白（JUCE の標準）
 constexpr int kLabelGap = 12;         // 名前と部品の隙間
 constexpr int kTimerHz = 30;          // 画面の更新（「声に合わせる」は、この回数ごとに声の高さを 1 つ集める）
@@ -24,7 +26,8 @@ constexpr float kFitMargin = 5.0f;         // この半音だけ下を探索下�
 
 // 画面に出すパラメータ（F1〜F4 の差と位置は、グラフの点で操作する。動かし方・有声F4以降・無声F4以降は、グラフの中に出す）
 const vcab::shift::P kRows[] = { vcab::shift::P::pitch, vcab::shift::P::formant, vcab::shift::P::unvoicedFormant,
-                          vcab::shift::P::pitchMin, vcab::shift::P::pitchMax, vcab::shift::P::inputChannel };
+                          vcab::shift::P::pitchMin, vcab::shift::P::pitchMax, vcab::shift::P::inputChannel,
+                          vcab::shift::P::latencyMode };
 } // namespace
 
 VcabShiftEditor::VcabShiftEditor (VcabShiftProcessor& p)
@@ -42,7 +45,8 @@ VcabShiftEditor::VcabShiftEditor (VcabShiftProcessor& p)
         r->label.setText (utf8 (info.name), juce::dontSendNotification);
         r->label.setColour (juce::Label::textColourId, kText);
         r->label.setTooltip (utf8 (info.help));
-        addAndMakeVisible (r->label);
+        if (id != vcab::shift::P::latencyMode)
+            addAndMakeVisible (r->label);
         if (info.type == vcab::shift::ParamType::choice)
         {
             r->combo = std::make_unique<juce::ComboBox>();
@@ -250,7 +254,7 @@ void VcabShiftEditor::paint (juce::Graphics& g)
     g.fillAll (kBackground);
     g.setColour (kText);
     g.setFont (juce::FontOptions (kFont + 3.0f, juce::Font::bold));
-    g.drawText ("VcabShift", juce::Rectangle<int> (kMargin, 0, 130, kHeader), juce::Justification::centredLeft);
+    g.drawText ("VcabShift", juce::Rectangle<int> (kMargin, 0, kTitleWidth, kHeader), juce::Justification::centredLeft);
     g.setColour (kPanel);
     g.fillRoundedRectangle (stripArea.toFloat(), 4.0f);
 }
@@ -270,9 +274,11 @@ void VcabShiftEditor::resized()
         return w + kLabelInset + kLabelGap;
     };
 
-    // 上の段: 名前（左）。右端に寄せて、入力チャンネル（VcabDenoise と同じ幅）、オーディオ設定、設定値初期化（ボタンは同じ幅）
+    // 上の段: 名前と遅延モード（左）。右端に寄せて、入力チャンネル（VcabDenoise と同じ幅）、オーディオ設定、設定値初期化（ボタンは同じ幅）
     {
         auto h = r.removeFromTop (kHeader).reduced (0, 5);
+        h.removeFromLeft (kTitleWidth);
+        row (vcab::shift::P::latencyMode)->combo->setBounds (h.removeFromLeft (kLatencyComboWidth));
         resetButton.setBounds (h.removeFromRight (kButtonWidth));
         h.removeFromRight (6);
         if (audioSettingsButton.isVisible())

@@ -20,6 +20,11 @@ float hannPower (float h, int quarters)
         default: return std::sqrt (std::sqrt (h));
     }
 }
+// ハン窓（u は中心からの離れ。±1 で 0）
+float hannAt (float u)
+{
+    return 0.5f * (1.0f + std::cos (static_cast<float> (kPi) * u));
+}
 constexpr float kMaxCorrection = 2.0723266f;  // ±18dB（自然対数の振幅）
 constexpr double kSmoothSeconds = 0.015;      // 補正に使う包絡をならす時定数
 constexpr double kSmoothGapSeconds = 0.050;   // これより空いたら、前の包絡と混ぜない
@@ -51,31 +56,6 @@ void GrainMaker::prepare (double sampleRate, int maxHalfIn, int maxHalfOut, int 
     forgetEnvelope();
     // 伸縮の補間は、元の断片の両側に補間の幅（倍率 4 で 32 標本）が要る
     windowed.assign (static_cast<size_t> (maxIn + 2 * (kZeroCrossings * 4 + 2)), 0.0f);
-
-    kernel.resize (static_cast<size_t> (kZeroCrossings * kTableRes + 2));
-    for (size_t i = 0; i < kernel.size(); ++i)
-    {
-        const double x = static_cast<double> (i) / kTableRes;
-        if (x >= kZeroCrossings)
-        {
-            kernel[i] = 0.0f;
-            continue;
-        }
-        const double s = x < 1.0e-9 ? 1.0 : std::sin (kPi * x) / (kPi * x);
-        const double t = x / kZeroCrossings; // ブラックマン窓（右半分）
-        const double w = 0.42 + 0.5 * std::cos (kPi * t) + 0.08 * std::cos (2.0 * kPi * t);
-        kernel[i] = static_cast<float> (s * w);
-    }
-}
-
-float GrainMaker::kernelAt (float x) const
-{
-    const float a = std::abs (x) * kTableRes;
-    const int i = static_cast<int> (a);
-    if (i >= kZeroCrossings * kTableRes)
-        return 0.0f;
-    const float t = a - static_cast<float> (i);
-    return kernel[static_cast<size_t> (i)] + t * (kernel[static_cast<size_t> (i + 1)] - kernel[static_cast<size_t> (i)]);
 }
 
 float GrainMaker::gridPos (float f) const
@@ -88,6 +68,13 @@ float GrainMaker::envAtPos (const EnvState& st, float pos) const
     const int i = std::min (static_cast<int> (pos), kEnvGrid - 2);
     const float t = pos - static_cast<float> (i);
     return st.smooth[static_cast<size_t> (i)] + t * (st.smooth[static_cast<size_t> (i + 1)] - st.smooth[static_cast<size_t> (i)]);
+}
+
+// FFT の区画 b にかける補正（自然対数）: 狙いの包絡（写像で動かしたもの）と、一律に伸縮した包絡の差
+float GrainMaker::correctionAt (const EnvState& st, const InverseTable& inv, int b) const
+{
+    return std::clamp (envAtPos (st, inv.targetPos[static_cast<size_t> (b)]) - envAtPos (st, inv.sourcePos[static_cast<size_t> (b)]),
+                       -kMaxCorrection, kMaxCorrection);
 }
 
 // 窓をかけた断片の包絡（ケプストラムで、lifter 標本より先を落とす）。m に FFT の大きさを返す
@@ -124,6 +111,103 @@ void GrainMaker::computeEnvelope (const float* w, int n, int lifter, int& m)
         envelope[static_cast<size_t> (b)] = spec[static_cast<size_t> (b)].real();
 }
 
+// 流れの包絡を、この断片（窓をかけた音）のもので更新する
+const GrainMaker::EnvState& GrainMaker::updateEnvelope (const float* w, int n, int lifter, int64_t key, int stream)
+{
+    EnvState& st = envState[static_cast<size_t> (stream)];
+    if (! st.valid || key != st.key || n != st.n || lifter != st.lifter)
+    {
+        int m = 0;
+        computeEnvelope (w, n, lifter, m);
+        const double gap = static_cast<double> (key - st.key);
+        const bool blend = st.smoothValid && gap > 0.0 && gap <= kSmoothGapSeconds * fs;
+        const float a = blend ? static_cast<float> (std::exp (-gap / (kSmoothSeconds * fs))) : 0.0f;
+        for (int g = 0; g < kEnvGrid; ++g)
+        {
+            const float f = gridHz[static_cast<size_t> (g)];
+            const float pos = std::min (f * static_cast<float> (m) / static_cast<float> (fs), static_cast<float> (m / 2) - 1.001f);
+            const int i = static_cast<int> (pos);
+            const float t = pos - static_cast<float> (i);
+            const float e = envelope[static_cast<size_t> (i)] + t * (envelope[static_cast<size_t> (i + 1)] - envelope[static_cast<size_t> (i)]);
+            auto& sm = st.smooth[static_cast<size_t> (g)];
+            sm = a * sm + (1.0f - a) * e;
+        }
+        st.smoothValid = true;
+        st.valid = true;
+        st.key = key;
+        st.n = n;
+        st.lifter = lifter;
+    }
+    return st;
+}
+
+// FFT の区画ごとの、包絡の格子の上の位置を用意する
+const GrainMaker::InverseTable& GrainMaker::updateTables (const WarpMap& warp, int stream, int mo, float ratio)
+{
+    InverseTable& inv = inverseTables[static_cast<size_t> (stream)];
+    if (&warp != inv.warp || warp.version() != inv.version || mo != inv.targetSize)
+    {
+        int hint = 0;
+        for (int b = 0; b <= mo / 2; ++b)
+        {
+            const float f = static_cast<float> (b) * static_cast<float> (fs) / static_cast<float> (mo);
+            inv.targetPos[static_cast<size_t> (b)] = gridPos (warp.inverse (f, &hint));
+        }
+        inv.warp = &warp;
+        inv.version = warp.version();
+        inv.targetSize = mo;
+    }
+    if (mo != inv.sourceSize || ratio != inv.ratio)
+    {
+        for (int b = 0; b <= mo / 2; ++b)
+        {
+            const float f = static_cast<float> (b) * static_cast<float> (fs) / static_cast<float> (mo);
+            inv.sourcePos[static_cast<size_t> (b)] = gridPos (f / ratio);
+        }
+        inv.sourceSize = mo;
+        inv.ratio = ratio;
+    }
+    return inv;
+}
+
+void GrainMaker::makeCorrectionFir (const float* seg, int centre, float halfIn, float ratio, const WarpMap& warp, int lifter,
+                                    int64_t key, int stream, float* fir, int taps)
+{
+    // make の補正と同じ窓（ハン窓の平方根）・同じ包絡・同じ差を使い、位相だけを最小位相にする
+    const int hi = static_cast<int> (std::ceil (halfIn)), n = 2 * hi + 1;
+    float* w = windowed.data();
+    for (int j = -hi; j <= hi; ++j)
+    {
+        const float u = static_cast<float> (j) / halfIn;
+        w[hi + j] = std::abs (u) < 1.0f ? seg[centre + j] * std::sqrt (hannAt (u)) : 0.0f;
+    }
+    const EnvState& st = updateEnvelope (w, n, lifter, key, stream);
+    const int m = std::min (std::max (Fft::nextPow2 (4 * taps), kMinEnvelopeFft), static_cast<int> (spec2.size()));
+    const InverseTable& inv = updateTables (warp, stream, m, ratio);
+    for (int b = 0; b <= m / 2; ++b)
+    {
+        const float c = correctionAt (st, inv, b);
+        spec2[static_cast<size_t> (b)] = c;
+        if (b > 0 && b < m / 2)
+            spec2[static_cast<size_t> (m - b)] = c;
+    }
+    // 対数の大きさのケプストラムを、時刻 0 より後ろへ折り返すと最小位相になる
+    fft.transform (spec2.data(), m, true);
+    const float scale = 1.0f / static_cast<float> (m);
+    for (int i = 0; i < m; ++i)
+        spec2[static_cast<size_t> (i)] = spec2[static_cast<size_t> (i)].real() * scale * (i == 0 || i == m / 2 ? 1.0f : i < m / 2 ? 2.0f : 0.0f);
+    fft.transform (spec2.data(), m, false);
+    for (int b = 0; b < m; ++b)
+        spec2[static_cast<size_t> (b)] = std::exp (spec2[static_cast<size_t> (b)]);
+    fft.transform (spec2.data(), m, true);
+    const int fadeFrom = taps * 3 / 4;
+    for (int i = 0; i < taps; ++i)
+    {
+        const float fade = i < fadeFrom ? 1.0f : 0.5f * (1.0f + std::cos (static_cast<float> (kPi) * static_cast<float> (i - fadeFrom) / static_cast<float> (taps - fadeFrom))); // 終わりの 1/4 でなめらかに 0 へ
+        fir[i] = spec2[static_cast<size_t> (i)].real() * scale * fade;
+    }
+}
+
 void GrainMaker::make (const float* seg, int centre, float halfIn, int halfOut, float ratio,
                        const WarpMap* warp, int lifter, float* out, int64_t key, int stream, bool powerWindow)
 {
@@ -144,8 +228,7 @@ void GrainMaker::make (const float* seg, int centre, float halfIn, int halfOut, 
         const float u = static_cast<float> (j) / halfIn;
         if (std::abs (u) < 1.0f)
         {
-            const float hann = 0.5f * (1.0f + std::cos (static_cast<float> (kPi) * u));
-            w[pad + hi + j] = seg[centre + j] * hannPower (hann, preQuarters);
+            w[pad + hi + j] = seg[centre + j] * hannPower (hannAt (u), preQuarters);
         }
     }
 
@@ -164,7 +247,7 @@ void GrainMaker::make (const float* seg, int centre, float halfIn, int halfOut, 
             const int idx = pad + hi + j;
             if (idx < 0 || idx >= n + 2 * pad)
                 continue;
-            acc += w[idx] * kernelAt ((u - static_cast<float> (j)) / scale);
+            acc += w[idx] * kernel.at (std::abs ((u - static_cast<float> (j)) / scale) * kTableRes);
         }
         out[k + halfOut] = acc * gain;
     }
@@ -172,32 +255,8 @@ void GrainMaker::make (const float* seg, int centre, float halfIn, int halfOut, 
     if (warp == nullptr)
         return;
 
-    // 補正: 狙いの包絡（写像で動かしたもの）と、一律に伸縮した包絡の差をかける。
-    // 包絡は、同じ流れの前の断片の包絡と混ぜてならす（断片ごとのばらつきで、補正の強弱がちらつかないように）
-    EnvState& st = envState[static_cast<size_t> (stream)];
-    if (! st.valid || key != st.key || n != st.n || lifter != st.lifter)
-    {
-        int m = 0;
-        computeEnvelope (w + pad, n, lifter, m);
-        const double gap = static_cast<double> (key - st.key);
-        const bool blend = st.smoothValid && gap > 0.0 && gap <= kSmoothGapSeconds * fs;
-        const float a = blend ? static_cast<float> (std::exp (-gap / (kSmoothSeconds * fs))) : 0.0f;
-        for (int g = 0; g < kEnvGrid; ++g)
-        {
-            const float f = gridHz[static_cast<size_t> (g)];
-            const float pos = std::min (f * static_cast<float> (m) / static_cast<float> (fs), static_cast<float> (m / 2) - 1.001f);
-            const int i = static_cast<int> (pos);
-            const float t = pos - static_cast<float> (i);
-            const float e = envelope[static_cast<size_t> (i)] + t * (envelope[static_cast<size_t> (i + 1)] - envelope[static_cast<size_t> (i)]);
-            auto& sm = st.smooth[static_cast<size_t> (g)];
-            sm = a * sm + (1.0f - a) * e;
-        }
-        st.smoothValid = true;
-        st.valid = true;
-        st.key = key;
-        st.n = n;
-        st.lifter = lifter;
-    }
+    // 補正をかける（correctionAt）。包絡は、同じ流れの前の断片の包絡と混ぜてならす（断片ごとのばらつきで、補正の強弱がちらつかないように）
+    const EnvState& st = updateEnvelope (w + pad, n, lifter, key, stream);
     const int lpad = std::max (lifter, 1);
     const int mo = Fft::nextPow2 (no + 2 * lpad);
     std::fill (spec2.begin(), spec2.begin() + mo, Fft::Complex {});
@@ -205,34 +264,10 @@ void GrainMaker::make (const float* seg, int centre, float halfIn, int halfOut, 
         spec2[static_cast<size_t> (lpad + i)] = out[i];
     fft.transform (spec2.data(), mo, false);
 
-    InverseTable& inv = inverseTables[static_cast<size_t> (stream)];
-    if (warp != inv.warp || warp->version() != inv.version || mo != inv.targetSize)
-    {
-        int hint = 0;
-        for (int b = 0; b <= mo / 2; ++b)
-        {
-            const float f = static_cast<float> (b) * static_cast<float> (fs) / static_cast<float> (mo);
-            inv.targetPos[static_cast<size_t> (b)] = gridPos (warp->inverse (f, &hint));
-        }
-        inv.warp = warp;
-        inv.version = warp->version();
-        inv.targetSize = mo;
-    }
-    if (mo != inv.sourceSize || ratio != inv.ratio)
-    {
-        for (int b = 0; b <= mo / 2; ++b)
-        {
-            const float f = static_cast<float> (b) * static_cast<float> (fs) / static_cast<float> (mo);
-            inv.sourcePos[static_cast<size_t> (b)] = gridPos (f / ratio);
-        }
-        inv.sourceSize = mo;
-        inv.ratio = ratio;
-    }
+    const InverseTable& inv = updateTables (*warp, stream, mo, ratio);
     for (int b = 0; b <= mo / 2; ++b)
     {
-        const float c = std::clamp (envAtPos (st, inv.targetPos[static_cast<size_t> (b)]) - envAtPos (st, inv.sourcePos[static_cast<size_t> (b)]),
-                                    -kMaxCorrection, kMaxCorrection);
-        const float g = std::exp (c);
+        const float g = std::exp (correctionAt (st, inv, b));
         spec2[static_cast<size_t> (b)] *= g;
         if (b > 0 && b < mo / 2)
             spec2[static_cast<size_t> (mo - b)] *= g;
@@ -242,8 +277,7 @@ void GrainMaker::make (const float* seg, int centre, float halfIn, int halfOut, 
     for (int i = 0; i < no; ++i)
     {
         const float u = static_cast<float> (i - halfOut) / static_cast<float> (halfOut);
-        const float hann = 0.5f * (1.0f + std::cos (static_cast<float> (kPi) * u));
-        out[i] = spec2[static_cast<size_t> (lpad + i)].real() / static_cast<float> (mo) * (split ? hannPower (hann, postQuarters) : 1.0f);
+        out[i] = spec2[static_cast<size_t> (lpad + i)].real() / static_cast<float> (mo) * hannPower (hannAt (u), postQuarters);
     }
 }
 

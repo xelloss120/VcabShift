@@ -39,7 +39,8 @@ void triangle (std::vector<float>& out, int w, float total)
 void PitchDetector::prepare (float sampleRate, float lowestMin, float highestMax, int lookaheadFrames, float octaveJumpProb)
 {
     fs = sampleRate;
-    lag = std::max (0, lookaheadFrames);
+    maxLag = std::max (0, lookaheadFrames);
+    lag = maxLag;
     octaveJump = std::clamp (octaveJumpProb, 0.0f, 0.5f);
     const int maxTau = static_cast<int> (std::ceil (fs / lowestMin)) + 2;
     diff.assign (static_cast<size_t> (maxTau + 2), 0.0f);
@@ -69,15 +70,16 @@ void PitchDetector::prepare (float sampleRate, float lowestMin, float highestMax
         v->assign (static_cast<size_t> (maxBins), 0.0f);
     for (auto* v : { &argA, &argB, &argO, &live })
         v->assign (static_cast<size_t> (maxBins), 0);
-    back.assign (static_cast<size_t> ((lag + 1) * 2 * maxBins), 0);
-    cand.assign (static_cast<size_t> ((lag + 1) * kMaxCandidates), {});
-    candCount.assign (static_cast<size_t> (lag + 1), 0);
+    back.assign (static_cast<size_t> ((maxLag + 1) * 2 * maxBins), 0);
+    cand.assign (static_cast<size_t> ((maxLag + 1) * kMaxCandidates), {});
+    candCount.assign (static_cast<size_t> (maxLag + 1), 0);
 
-    configure (lowestMin, highestMax); // 使う側が configure で探す範囲を決めるまでの、仮の範囲
+    configure (lowestMin, highestMax, maxLag); // 使う側が configure で探す範囲を決めるまでの、仮の範囲
 }
 
-void PitchDetector::configure (float fmin, float fmax)
+void PitchDetector::configure (float fmin, float fmax, int lookaheadFrames)
 {
+    lag = std::clamp (lookaheadFrames, 0, maxLag);
     tauMax = std::min (static_cast<int> (std::ceil (fs / fmin)), static_cast<int> (diff.size()) - 2);
     tauMin = std::max (2, static_cast<int> (std::floor (fs / fmax)));
     binBase = fmin;

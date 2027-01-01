@@ -1,6 +1,6 @@
 // 全体の処理: 入力チャンネルの選択 → 低い標本化周波数に落とす → 5ms ごとにピッチ検出と F1〜F4 の追いかけ
 // → 印付け → TD-PSOLA（有声と無声の 2 つの流れを、10ms で等パワーにつなぐ）。
-// 遅延は「探索下限の周期 × 2 ＋ ピッチ検出の先読み（2 フレーム、10ms）」。
+// 遅延は「探索下限の周期 × 2 ＋ ピッチ検出の先読み（2 フレーム、10ms）」。遅延 0 のモードでは 0（EngineLowLatency.cpp）。
 #pragma once
 
 #include "Params.h"
@@ -8,13 +8,17 @@
 #include "Dsp/FollowEq.h"
 #include "Dsp/FormantTracker.h"
 #include "Dsp/Grain.h"
+#include "Dsp/MathConstants.h"
 #include "Dsp/PitchDetector.h"
 #include "Dsp/PitchRepair.h"
+#include "Dsp/SincTable.h"
+#include "Dsp/StreamFir.h"
 #include "Dsp/WarpMap.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -129,7 +133,7 @@ private:
     int64_t frameCount = 0;     // 決まったフレームの数（ピッチ検出の先読みの分だけ、分析したフレームより少ない）
     int64_t rawCount = 0;       // 分析した（窓をピッチ検出に渡した）フレームの数
     int64_t nextFrameAt = 0;    // 次のフレームを分析する入力の時刻
-    int lag = 0;                // ピッチ検出の先読みのフレームの数
+    int lag = 0;                // ピッチ検出の先読みのフレームの数（遅延 0 のモードでは 0）
     static constexpr int kPendingRing = 64;
     std::array<float, kPendingRing> pendingLevel {}; // 分析して、まだ決まっていないフレームの音量（dB）
     std::array<float, kPendingRing> pendingTilt {};  // 同じく、帯域の比の手がかり（-1〜1。正が声らしい）
@@ -154,7 +158,8 @@ private:
     int64_t accMask = 0;
     int64_t outPos = 0;
     double nextVoiced = 0.0, nextUnvoiced = 0.0;
-    float theta = 0.0f;         // 有声の重み sin、無声の重み cos
+    float theta = 0.0f;         // 有声の重み sin、無声の重み cos（0〜π/2）
+    static constexpr float kHalfPi = static_cast<float> (kPi * 0.5);
     bool voicedRun = false;     // 有声の流れの、前の断片が有声だったか（声の出だしで、最初の断片を遡って置くため）
 
     GrainMaker grain;
@@ -183,7 +188,59 @@ private:
 
     EngineStatus stat;
 
+    // ---- 遅延 0 のモード（2.1。EngineLowLatency.cpp） ----
+    // 入力を 1 標本入れるごとに、同じ時刻の出力を 1 標本出す。断片は作り置きせず、鳴っている断片の一覧から標本ごとに読む
+    struct LiveGrain
+    {
+        double out = 0.0, in = 0.0;  // 出力の中心の時刻、元の音の中心の時刻
+        double half = 1.0;           // 伸縮後の半分の長さ
+        double ratio = 1.0;          // 伸縮の倍率
+        bool powerWindow = false;    // 窓をハン窓の平方根にする
+    };
+    struct LowStream
+    {
+        static constexpr int kMaxGrains = 64;
+        std::array<LiveGrain, kMaxGrains> grains;
+        int count = 0;
+        double next = 0.0;           // 次に置く断片の、出力の中心の時刻
+        StreamFir correction;        // F1〜F4 の差などの補正（最小位相の FIR。フレームごとに求め直す）
+    };
+    // 有声の区間の、元の音の印
+    struct LowVoicedRun
+    {
+        bool active = false;             // 有声の区間の中（印がある）
+        std::array<double, 4> marks {};  // 新しいものが最後
+        int markCount = 0;
+        double period = 0.0;             // 印の間隔（直近 3 つの中央値）
+        bool hasLastIn = false;          // 断片を 1 つ以上置いた
+        double lastIn = 0.0;             // 前の断片が使った、元の音の中心の時刻
+        double newest() const { return marks[static_cast<size_t> (markCount - 1)]; }
+        void addMark (double t);
+        double markBefore (double t) const;
+    };
+    static constexpr int kLowZeroCrossings = 8, kLowTableRes = 512; // 補間の幅（倍率 1 のときの、片側の標本数）と刻み
+    SincTable<kLowZeroCrossings, kLowTableRes> lowKernel;
+    std::array<LowStream, 2> lowStreams;    // 0 = 有声、1 = 無声
+    LowVoicedRun lowRun;
+    void prepareLowLatency();
+    void resetLowLatency();
+    void processLowLatency (float* out, int len, float* delayedInput);
+    float lowLatencySample (int64_t t);
+    static double lowCausalOffset (double ratio, double half);
+    void lowPlaceMarks (const Frame& f);
+    void lowScheduleVoiced (const Frame& f, int64_t t);
+    void lowScheduleUnvoiced (const Frame& f, int64_t t);
+    void lowUpdateCorrection (int stream, const Frame& f);
+    float lowRead (double pos, double ratio) const;
+    float lowRender (LowStream& s, int64_t t, bool audible);
+    static void lowPush (LowStream& s, const LiveGrain& g);
+    bool zeroLatency() const { return settings.latencyMode == LatencyMode::zero; }
+
     void configure();
+    int standardLookahead() const { return std::clamp (tuning.pitchLookahead, 0, kPendingRing - 1); } // 標準のモードの先読み
+    void processStandard (float* out, int len, float* delayedInput);
+    void advanceFade (bool voiced);
+    float mixStreams (float voiced, float unvoiced);
     void selectInput (const float* const* in, int numIn, int n, float* mono);
     void pushInput (float v);
     void analyzeFrame();
@@ -192,10 +249,14 @@ private:
     void placeMarks();
     // 印を 1 つ探す。入力がまだ足りなければ false（次のブロックでやり直す）。readyAt は、その印を決めるのに要る入力の時刻
     bool nextVoicedMark (const Mark& last, float period, int64_t& t, int64_t& readyAt, double& score);
+    bool bestLag (int64_t base, int length, int lagLo, int lagHi, int& shift, double& score);
     bool firstVoicedMark (const Frame& f, int64_t from, int64_t& t, int64_t& readyAt);
     void synthesize (int64_t blockStart, int64_t blockEnd);
     void writeGrain (std::vector<float>& acc, double centreOut, int halfOut, int64_t from);
     bool startVoicedRun (int64_t o);
+    // 元の音の centre ± half を seg に写す。無音なら false
+    static constexpr float kSilentGrainPeak = 1.0e-6f; // これより小さければ無音とみなす（-120dBFS）
+    bool loadSegment (int64_t centre, int half);
     bool makeGrain (int64_t centreIn, float halfIn, int halfOut, float ratio, const WarpMap* correction, int lifter, int stream, bool powerWindow);
     // 有声の断片の形: 一律の倍率、伸縮後と元の半分の長さ、補正の包絡の残す長さ
     struct VoicedShape
@@ -224,6 +285,17 @@ private:
     // つまみに、高さに応じた可変（4.2）の分を足した量（半音。つまみの範囲 ±24 で止める）。フォルマントは有声の分（無声にはかけない）
     float pitchWithCurve (const Frame& f) const { return std::clamp (settings.pitch + f.pitchShift, -24.0f, 24.0f); }
     float formantWithCurve (const Frame& f) const { return std::clamp (settings.formant + f.formantShift, -24.0f, 24.0f); }
+    double pitchRatioFor (const Frame& f) const { return std::exp2 (static_cast<double> (pitchWithCurve (f)) / 12.0); }
+    int voicedLifter (double period) const { return std::min (static_cast<int> (std::lround (period * 0.5)), lifterMax); }
+    // 無声の断片: 伸縮するか（しないなら、窓も切り出す位置もそのままで元に戻る）と、
+    // 伸縮するときに切り出す位置を前へずらす量（0〜U/2。時刻から決まる乱数）
+    static bool isStretched (float ratio) { return std::abs (ratio - 1.0f) > 1.0e-3f; }
+    int64_t unvoicedJitter (int64_t centre) const
+    {
+        uint64_t h = static_cast<uint64_t> (centre) * 0x9E3779B97F4A7C15ull;
+        h ^= h >> 29;
+        return static_cast<int64_t> (h % static_cast<uint64_t> (unvoicedStep / 2 + 1));
+    }
     const WarpMap* correctionFor (int stream) const { return warps[static_cast<size_t> (stream)].map.isUniform() ? nullptr : &warps[static_cast<size_t> (stream)].map; }
 
     float x (int64_t t) const { return t < 0 ? 0.0f : xRing[static_cast<size_t> (t & xMask)]; }

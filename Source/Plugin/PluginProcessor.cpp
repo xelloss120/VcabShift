@@ -66,7 +66,7 @@ VcabShiftProcessor::~VcabShiftProcessor()
 
 void VcabShiftProcessor::timerCallback()
 {
-    // 探索下限を変えると遅延が変わる。ホストへの報告は、音の処理のスレッドからではなく、ここで行う
+    // 探索下限か遅延モードを変えると遅延が変わる。ホストへの報告は、音の処理のスレッドからではなく、ここで行う
     const int latency = engineLatency.load();
     if (latency != getLatencySamples())
         setLatencySamples (latency);
